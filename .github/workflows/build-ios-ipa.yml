@@ -58,7 +58,7 @@ jobs:
 
       - name: Install and test dependencies
         run: |
-          npm ci --no-audit
+          npm ci --legacy-peer-deps --no-audit
           npm ci --prefix server --no-audit
           npm test
           npm test --prefix server
