@@ -47,7 +47,7 @@ export const Splash = ({ onFinish }: SplashProps) => {
         };
 
         loadAssets().then(animate);
-    }, []);
+    }, [fadeAnim, onFinish, scaleAnim]);
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>

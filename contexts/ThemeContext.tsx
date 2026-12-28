@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { StatusBar } from 'react-native';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AccessibilityInfo, Platform, StatusBar } from 'react-native';
+import { updateLocalRecord } from '../services/localRecord';
 
 export type ThemeKey = 'theme1' | 'theme2' | 'theme3' | 'theme4';
 
@@ -103,59 +104,87 @@ export const themes: Record<ThemeKey, Theme> = {
     },
 };
 
+export type GlassMode = 'adaptive' | 'enhanced' | 'performance';
+
+interface Appearance {
+    theme: ThemeKey;
+    glassMode: GlassMode;
+    reduceMotion: boolean;
+}
+const defaults: Appearance = { theme: 'theme2', glassMode: 'adaptive', reduceMotion: false };
+
 interface ThemeContextType {
     theme: Theme;
-    setTheme: (key: ThemeKey) => void;
+    glassMode: GlassMode;
+    reduceMotion: boolean;
+    reducedMotion: boolean;
+    reducedTransparency: boolean;
+    setTheme: (key: ThemeKey) => Promise<void>;
+    updateAppearance: (changes: Partial<Appearance>) => Promise<void>;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
+const updateRecord = (apply: (saved: Appearance) => Appearance) =>
+    updateLocalRecord('@cineshelf/v1/appearance', async () => {
+        const legacy = await AsyncStorage.getItem('@cineshelf_theme');
+        return { ...defaults, theme: legacy && Object.hasOwn(themes, legacy) ? legacy as ThemeKey : defaults.theme };
+    }, apply);
 
 export const useTheme = () => {
-    const context = useContext(ThemeContext);
-    if (context === undefined) {
-        throw new Error('useTheme must be used within a ThemeProvider');
-    }
-    return context;
+    const value = useContext(ThemeContext);
+    if (!value) throw new Error('ThemeProvider is missing');
+    return value;
 };
 
-export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-    const [themeKey, setThemeKey] = useState<ThemeKey>('theme2'); // Default to Theme 2 (existing style)
-    const [isLoaded, setIsLoaded] = useState(false);
-
+export function ThemeProvider({ children }: { children: React.ReactNode }) {
+    const [appearance, setAppearance] = useState(defaults);
+    const [systemMotion, setSystemMotion] = useState(false);
+    const [reducedTransparency, setReducedTransparency] = useState(true);
     useEffect(() => {
-        const loadTheme = async () => {
-            try {
-                const storedTheme = await AsyncStorage.getItem('@cineshelf_theme');
-                if (storedTheme && Object.keys(themes).includes(storedTheme)) {
-                    setThemeKey(storedTheme as ThemeKey);
-                }
-            } catch (error) {
-                console.error('Failed to load theme', error);
-            } finally {
-                setIsLoaded(true);
-            }
-        };
-        loadTheme();
+        let active = true;
+        void updateRecord(saved => saved).then(saved => { if (active) setAppearance(saved); }, () => {});
+        if (Platform.OS === 'web') {
+            const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+            const transparency = window.matchMedia?.('(prefers-reduced-transparency: reduce)');
+            const read = () => {
+                setSystemMotion(!!motion?.matches);
+                setReducedTransparency(!!transparency?.matches);
+            };
+            read();
+            motion?.addEventListener?.('change', read);
+            transparency?.addEventListener?.('change', read);
+            return () => {
+                active = false;
+                motion?.removeEventListener?.('change', read);
+                transparency?.removeEventListener?.('change', read);
+            };
+        }
+        void AccessibilityInfo.isReduceMotionEnabled().then(value => { if (active) setSystemMotion(value); }, () => {});
+        const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', setSystemMotion);
+        const transparency = Platform.OS === 'ios'
+            ? AccessibilityInfo.addEventListener('reduceTransparencyChanged', setReducedTransparency) : undefined;
+        if (Platform.OS === 'ios') {
+            void AccessibilityInfo.isReduceTransparencyEnabled().then(value => { if (active) setReducedTransparency(value); }, () => {});
+        } else setReducedTransparency(false);
+        return () => { active = false; motion.remove(); transparency?.remove(); };
     }, []);
 
-    const setTheme = async (key: ThemeKey) => {
-        setThemeKey(key);
-        try {
-            await AsyncStorage.setItem('@cineshelf_theme', key);
-        } catch (error) {
-            console.error('Failed to save theme', error);
-        }
-    };
-
-    const theme = themes[themeKey];
+    const updateAppearance = useCallback(async (changes: Partial<Appearance>) => {
+        const saved = await updateRecord(current => ({ ...current, ...changes }));
+        setAppearance(saved);
+    }, []);
+    const setTheme = useCallback((key: ThemeKey) => updateAppearance({ theme: key }), [updateAppearance]);
+    const theme = themes[appearance.theme] ?? themes.theme2;
+    const value = useMemo(() => ({
+        theme, glassMode: appearance.glassMode, reduceMotion: appearance.reduceMotion,
+        reducedMotion: appearance.reduceMotion || systemMotion,
+        reducedTransparency, setTheme, updateAppearance,
+    }), [theme, appearance, systemMotion, reducedTransparency, setTheme, updateAppearance]);
 
     return (
-        <ThemeContext.Provider value={{ theme, setTheme }}>
-            <StatusBar
-                barStyle={theme.dark ? 'light-content' : 'dark-content'}
-                backgroundColor={theme.colors.headerBackground}
-            />
+        <ThemeContext.Provider value={value}>
+            <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} />
             {children}
         </ThemeContext.Provider>
     );
-};
+}

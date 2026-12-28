@@ -1,13 +1,17 @@
 // services/tmdb.ts
 import axios from 'axios';
+import { Platform } from 'react-native';
+import { isMediaType, mediaKey } from './mediaIdentity';
 import { TMDBMovie, TMDBSearchResult } from '../types/tmdb';
 
-const API_KEY = process.env.EXPO_PUBLIC_TMDB_API_KEY || '8aac68f105946f2a197ae70264028efe';
-const ACCESS_TOKEN = process.env.EXPO_PUBLIC_TMDB_ACCESS_TOKEN || 'eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiI4YWFjNjhmMTA1OTQ2ZjJhMTk3YWU3MDI2NDAyOGVmZSIsIm5iZiI6MTc2MjU3NzY2MS40ODcsInN1YiI6IjY5MGVjY2ZkYjUwMDRmMmQ1ZWEwYmVjNyIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.z5fXgCREF3pq3oU7Q7aKDQRuVf3cO7-NZnDSYB9Pslo';
+const API_KEY = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+const ACCESS_TOKEN = process.env.EXPO_PUBLIC_TMDB_ACCESS_TOKEN;
 const BASE_URL = 'https://api.themoviedb.org/3';
 
+const localHost = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
+const backend = process.env.EXPO_PUBLIC_API_BASE_URL || `http://${localHost}:8080/api/v1`;
 const api = axios.create({
-  baseURL: BASE_URL,
+  baseURL: API_KEY || ACCESS_TOKEN ? BASE_URL : backend.replace(/\/$/, '') + '/metadata',
   headers: {
     // If ACCESS_TOKEN is not set, the API_KEY will still be sent as query param below.
     Authorization: ACCESS_TOKEN ? `Bearer ${ACCESS_TOKEN}` : undefined,
@@ -16,28 +20,26 @@ const api = axios.create({
   timeout: 10000,
 });
 
+function supportedMedia(items: TMDBSearchResult[]) {
+  const keyed = new Map<string, TMDBSearchResult>();
+  for (const item of items) if (isMediaType(item.media_type) && !(item as TMDBSearchResult & { adult?: boolean }).adult) keyed.set(mediaKey(item.media_type, item.id), item);
+  return [...keyed.values()];
+}
+
 export const tmdbService = {
-  searchMovies: async (query: string): Promise<TMDBSearchResult[]> => {
-    try {
-      const response = await api.get('/search/multi', {
-        params: {
-          api_key: API_KEY,
-          query: query,
-          include_adult: false,
-        },
-      });
-      return response.data.results.filter((item: any) =>
-        item.media_type === 'movie' || item.media_type === 'tv'
-      );
-    } catch (error) {
-      console.error('Search error:', error);
-      return [];
-    }
+  searchMovies: async (query: string, signal?: AbortSignal): Promise<TMDBSearchResult[]> => {
+    const response = await api.get('/search/multi', {
+      signal,
+      params: { api_key: API_KEY, query, include_adult: false },
+    });
+    return supportedMedia(response.data.results);
   },
 
-  getMovieDetails: async (id: string, type: string = 'movie'): Promise<TMDBMovie | null> => {
+  getMovieDetails: async (id: string, type: string = 'movie', signal?: AbortSignal): Promise<TMDBMovie | null> => {
+    if (!isMediaType(type) || !/^\d+$/.test(id)) return null;
     try {
       const response = await api.get(`/${type}/${id}`, {
+        signal,
         params: {
           api_key: API_KEY,
           append_to_response: 'credits,images',
@@ -45,16 +47,16 @@ export const tmdbService = {
       });
       return response.data;
     } catch (error) {
-      console.error('Movie details error:', error);
       return null;
     }
   },
 
-  getSuggestions: async (query: string): Promise<TMDBSearchResult[]> => {
+  getSuggestions: async (query: string, signal?: AbortSignal): Promise<TMDBSearchResult[]> => {
     if (!query || query.length < 2) return [];
 
     try {
       const response = await api.get('/search/multi', {
+        signal,
         params: {
           api_key: API_KEY,
           query: query,
@@ -62,9 +64,8 @@ export const tmdbService = {
           page: 1,
         },
       });
-      return response.data.results.slice(0, 5);
+      return supportedMedia(response.data.results).slice(0, 5);
     } catch (error) {
-      console.error('Suggestions error:', error);
       return [];
     }
   },
@@ -75,11 +76,8 @@ export const tmdbService = {
       const response = await api.get('/trending/all/week', {
         params: { api_key: API_KEY },
       });
-      return response.data.results.filter((item: any) =>
-        item.media_type === 'movie' || item.media_type === 'tv'
-      );
+      return supportedMedia(response.data.results);
     } catch (error) {
-      console.error('Trending error:', error);
       return [];
     }
   },
@@ -106,7 +104,6 @@ export const tmdbService = {
         vote_average: m.vote_average,
       }));
     } catch (error) {
-      console.error('Popular all-time error:', error);
       return [];
     }
   },
@@ -118,7 +115,6 @@ export const tmdbService = {
       });
       return response.data.genres;
     } catch (error) {
-      console.error('Get genres error:', error);
       return [];
     }
   },

@@ -1,24 +1,29 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 
 export default function AuthScreen() {
-    const { signInWithGoogle, signInAsGuest, loading, user } = useAuth();
+    const { signInWithGoogle, signInAsGuest, loading } = useAuth();
     const { theme } = useTheme();
-    const router = useRouter();
+    const [pending, setPending] = React.useState(false);
+    const busy = React.useRef(false);
+    const [error, setError] = React.useState('');
 
-    // Effect to handle navigation after user state changes
-    React.useEffect(() => {
-        if (user) {
-            // Navigation is handled by _layout.tsx based on user/profile state
+    const signIn = async (action: () => Promise<void>) => {
+        if (busy.current) return;
+        busy.current = true;
+        setPending(true);
+        setError('');
+        try {
+            await action();
+        } catch {
+            setError('Sign-in failed. Please try again.');
+        } finally {
+            busy.current = false;
+            setPending(false);
         }
-    }, [user]);
-
-    const handleGuestLogin = async () => {
-        await signInAsGuest();
     };
 
     return (
@@ -30,13 +35,14 @@ export default function AuthScreen() {
                 </Text>
 
                 <View style={styles.spacer} />
+                {!!error && <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.error, marginBottom: 12 }}>{error}</Text>}
 
                 <TouchableOpacity
                     style={[styles.button, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}
-                    onPress={signInWithGoogle}
-                    disabled={loading}
+                    onPress={() => void signIn(signInWithGoogle)}
+                    disabled={loading || pending}
                 >
-                    {loading ? (
+                    {loading || pending ? (
                         <ActivityIndicator color={theme.colors.primary} />
                     ) : (
                         <>
@@ -50,7 +56,8 @@ export default function AuthScreen() {
 
                 <TouchableOpacity
                     style={styles.skipButton}
-                    onPress={handleGuestLogin}
+                    onPress={() => void signIn(signInAsGuest)}
+                    disabled={loading || pending}
                 >
                     <Text style={[styles.skipText, { color: theme.colors.secondary }]}>
                         Continue as Guest

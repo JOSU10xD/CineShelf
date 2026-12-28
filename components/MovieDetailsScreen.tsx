@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
-  Dimensions,
+  useWindowDimensions,
   FlatList,
   ScrollView,
   StyleSheet,
@@ -11,13 +11,13 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../contexts/AppContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { isMediaType, mediaKey } from '../services/mediaIdentity';
 import { tmdbService } from '../services/tmdb';
 import { TMDBMovie, TMDBSearchResult } from '../types/tmdb';
 import { ImageWithFallback } from './ImageWithFallback';
-
-const { width } = Dimensions.get('window');
 
 interface Props {
   movieId: string;
@@ -26,42 +26,31 @@ interface Props {
 }
 
 const MovieDetailsScreenComponent: React.FC<Props> = ({ movieId, mediaType = 'movie', onBack }) => {
-  const { theme } = useTheme();
+  const { theme, reducedMotion } = useTheme();
+  const insets = useSafeAreaInsets();
+  const width = useWindowDimensions().width;
   const [movie, setMovie] = useState<TMDBMovie | null>(null);
   const [loading, setLoading] = useState(true);
   const { addToWatchlist, removeFromWatchlist, watchlist } = useApp();
-  const [isInWatchlist, setIsInWatchlist] = useState(false);
-  const fadeAnim = useState(new Animated.Value(0))[0];
+  const pending = useRef(false);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const resolvedType = isMediaType(mediaType) ? mediaType : 'movie';
+  const isInWatchlist = !!movie && watchlist.some(item => item.key === mediaKey(resolvedType, movie.id));
 
-  const loadMovieDetails = useCallback(async () => {
-    try {
-      setLoading(true);
-      const details = await tmdbService.getMovieDetails(movieId, mediaType);
-      setMovie(details as TMDBMovie);
-
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 400,
-        useNativeDriver: true,
-      }).start();
-    } catch (error) {
-      console.error('Error loading movie details:', error);
-    } finally {
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setMovie(null);
+    fadeAnim.setValue(0);
+    void tmdbService.getMovieDetails(movieId, resolvedType, controller.signal).then(details => {
+      if (controller.signal.aborted) return;
+      setMovie(details);
       setLoading(false);
-    }
-  }, [movieId, mediaType]);
-
-  useEffect(() => {
-    loadMovieDetails();
-  }, [loadMovieDetails]);
-
-  useEffect(() => {
-    if (movie) {
-      setIsInWatchlist(
-        watchlist.some(item => item.movieId === String(movie.id) && (item.media_type || 'movie') === (movie.media_type || mediaType))
-      );
-    }
-  }, [watchlist, movie, mediaType]);
+      if (reducedMotion) fadeAnim.setValue(1);
+      else Animated.timing(fadeAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
+    });
+    return () => { controller.abort(); fadeAnim.stopAnimation(); };
+  }, [movieId, resolvedType, fadeAnim, reducedMotion]);
 
   const [toastVisible, setToastVisible] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
@@ -85,27 +74,35 @@ const MovieDetailsScreenComponent: React.FC<Props> = ({ movieId, mediaType = 'mo
     ]).start(() => setToastVisible(false));
   }, [toastOpacity]);
 
-  const handleWatchlistToggle = useCallback(() => {
-    if (!movie) return;
+  const handleWatchlistToggle = useCallback(async () => {
+    if (!movie || pending.current) return;
 
     const movieData: TMDBSearchResult = {
       id: movie.id,
       title: movie.title || movie.name || '',
       name: movie.name,
       poster_path: movie.poster_path,
-      media_type: movie.media_type || (mediaType as 'movie' | 'tv'),
-      release_date: movie.release_date || movie.first_air_date,
+      media_type: resolvedType,
+      release_date: movie.release_date,
+      first_air_date: movie.first_air_date,
       vote_average: movie.vote_average,
     };
 
-    if (isInWatchlist) {
-      removeFromWatchlist(movie.id, movieData.media_type);
-      showToast('Removed from Watchlist');
-    } else {
-      addToWatchlist(movieData);
-      showToast('Added to Watchlist');
+    pending.current = true;
+    try {
+      if (isInWatchlist) {
+        await removeFromWatchlist(movie.id, resolvedType);
+        showToast('Removed from Watchlist');
+      } else {
+        await addToWatchlist(movieData);
+        showToast('Added to Watchlist');
+      }
+    } catch {
+      showToast('Couldn?t save the watchlist change');
+    } finally {
+      pending.current = false;
     }
-  }, [movie, isInWatchlist, removeFromWatchlist, addToWatchlist, mediaType, showToast]);
+  }, [movie, isInWatchlist, removeFromWatchlist, addToWatchlist, resolvedType, showToast]);
 
   const CastMember = memo(({ item }: { item: any }) => (
     <View style={styles.castMember}>
@@ -144,7 +141,7 @@ const MovieDetailsScreenComponent: React.FC<Props> = ({ movieId, mediaType = 'mo
       <View style={[styles.errorContainer, { backgroundColor: theme.colors.background }]}>
         <Text style={[styles.errorText, { color: theme.colors.text }]}>Movie not found</Text>
         {onBack && (
-          <TouchableOpacity style={styles.backButton} onPress={onBack}>
+          <TouchableOpacity style={[styles.backButton, { top: insets.top + 12 }]} accessibilityRole="button" accessibilityLabel="Go back" onPress={onBack}>
             <Ionicons name="arrow-back" size={24} color={theme.colors.text} />
             <Text style={[styles.backText, { color: theme.colors.text }]}>Go Back</Text>
           </TouchableOpacity>
@@ -168,12 +165,12 @@ const MovieDetailsScreenComponent: React.FC<Props> = ({ movieId, mediaType = 'mo
       <ScrollView
         style={styles.scrollView}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 24 }]}
       >
         <View style={styles.posterContainer}>
           <ImageWithFallback
             source={{ uri: movie.poster_path ? `https://image.tmdb.org/t/p/w500${movie.poster_path}` : '' }}
-            style={[styles.poster, { backgroundColor: theme.colors.card }]}
+            style={[styles.poster, { width: Math.min(width * 0.58, 270), backgroundColor: theme.colors.card }]}
             type="poster"
           />
         </View>
@@ -343,8 +340,7 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
   },
   poster: {
-    width: width * 0.55,
-    height: width * 0.82,
+    aspectRatio: 2 / 3,
     borderRadius: 16,
     shadowColor: '#00D4FF',
     shadowOffset: { width: 0, height: 8 },

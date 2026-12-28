@@ -1,64 +1,154 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import dotenv from 'dotenv';
-import fs from 'fs';
-import path from 'path';
+import { checkModeration } from '../src/services/moderationService';
+import { generateRecommendations, verifiedTitleMatches } from '../src/services/recommendations';
 import { OpenRouterAdapter } from '../src/services/taste/openRouterAdapter';
+import { ParsedConstraints, tasteSchema } from '../src/services/taste/types';
+import { tmdbService } from '../src/services/tmdbService';
 
-dotenv.config();
+const manual: ParsedConstraints = { input: 'manual', languages: [], confidence: 1, explain: '' };
+const candidate = { id: 7, title: 'The Signal', release_date: '2014-01-01', original_language: 'en' };
 
-const testCasesPath = path.join(__dirname, 'testCases.json');
-const testCases = JSON.parse(fs.readFileSync(testCasesPath, 'utf-8'));
-
-const provider = new OpenRouterAdapter();
-
-async function runTests() {
-    console.log('Running tests...');
-    let passed = 0;
-    let failed = 0;
-
-    for (const test of testCases) {
-        console.log(`Testing input: "${test.input}"`);
+const cases: [string, () => void | Promise<void>][] = [
+    ['validates structured outputs and rejects bad years and language codes', () => {
+        assert(tasteSchema.safeParse(manual).success);
+        assert(!tasteSchema.safeParse({ ...manual, languages: ['Malayalam'] }).success);
+        assert(!tasteSchema.safeParse({ ...manual, yearRange: { from: 2027, to: 2020 } }).success);
+        assert(!tasteSchema.safeParse({ needsConfirmation: true }).success);
+        assert(!tasteSchema.safeParse({ ...manual, exactMatchTitle: { title: 'Title', type: 'person' } }).success);
+    }],
+    ['verifies original title, year and language without accepting the first result', () => {
+        const items = [
+            { ...candidate, title: 'The Signs' },
+            { ...candidate, title: 'Signal', original_title: 'The Signal', release_date: '2007-01-01' },
+            candidate,
+            { ...candidate, original_language: 'hi' },
+            { ...candidate, adult: true },
+        ];
+        assert.equal(verifiedTitleMatches(items, { title: 'The Signal' }, { ...manual, languages: ['en'] }).length, 2);
+        assert.deepEqual(verifiedTitleMatches(items, { title: 'THE SIGNAL', year: 2014 }, { ...manual, languages: ['en'] }), [candidate]);
+    }],
+    ['returns ambiguous exact titles with a notice', async () => {
+        const original = tmdbService.search;
+        tmdbService.search = async () => ({ results: [candidate, { ...candidate, id: 8, release_date: '2007-01-01' }] });
         try {
-            // Mocking moderation for now or we can import the controller logic if we refactor
-            // For this runner, we are primarily testing the LLM parsing capability
+            const result = await generateRecommendations({ ...manual, exactMatchTitle: { title: 'The Signal', type: 'movie' } }, true);
+            assert.equal(result.items.length, 2);
+            assert.match(result.notice ?? '', /several/i);
+        } finally { tmdbService.search = original; }
+    }],
+    ['discovers both media types, preserves languages and never requests an invalid page', async () => {
+        const original = tmdbService.discover;
+        const queries: Record<string, unknown>[] = [];
+        tmdbService.discover = async (type, params) => {
+            const filters = params as Record<string, unknown>;
+            queries.push(filters);
+            return { total_pages: 1, results: [{
+                ...candidate, original_language: filters.with_original_language as string,
+                ...(type === 'tv' ? { name: 'The Signal TV', title: undefined, first_air_date: '2014-01-01' } : {}),
+            }] };
+        };
+        try {
+            const result = await generateRecommendations({
+                ...manual, mediaType: 'both', languages: ['ml', 'ta'],
+                genres: [{ id: 28, name: '', confidence: 1 }], yearRange: { from: 2010, to: 2029 },
+            }, true);
+            assert.deepEqual(result.items.map(item => item.media_type).sort(), ['movie', 'tv']);
+            assert.equal(queries.length, 4);
+            assert.deepEqual(new Set(queries.map(query => query.with_original_language)), new Set(['ml', 'ta']));
+            assert(queries.every(query => query.page === undefined));
+            assert(queries.some(query => query.with_genres === '10759' && query['first_air_date.gte']));
+            assert(queries.some(query => query.with_genres === '28' && query['primary_release_date.gte']));
+        } finally { tmdbService.discover = original; }
+    }],
+    ['verifies director credits and refuses actor-only results', async () => {
+        const { searchPeople, credits } = tmdbService;
+        tmdbService.searchPeople = async () => ({ results: [{ id: 1, name: 'Director Name' }] });
+        tmdbService.credits = async () => ({
+            cast: [{ ...candidate, media_type: 'movie' }],
+            crew: [{ ...candidate, id: 9, media_type: 'movie', job: 'Director' }],
+        });
+        try {
+            const result = await generateRecommendations({ ...manual, people: [{ name: 'Director Name', role: 'director' }] }, false);
+            assert.deepEqual(result.items.map(item => item.id), [9]);
+        } finally { Object.assign(tmdbService, { searchPeople, credits }); }
+    }],
+    ['distinguishes a provider outage from a legitimate empty result', async () => {
+        const original = tmdbService.discover;
+        try {
+            tmdbService.discover = async () => { throw new Error('Unavailable'); };
+            await assert.rejects(generateRecommendations(manual, false), /unavailable/i);
+            tmdbService.discover = async () => ({ results: [], total_pages: 0 });
+            assert.deepEqual((await generateRecommendations(manual, false)).items, []);
+        } finally { tmdbService.discover = original; }
+    }],
+    ['deterministic provider fallback handles Malayalam, Tamil, series and relative dates', async () => {
+        const original = process.env.OPENROUTER_API_KEY;
+        delete process.env.OPENROUTER_API_KEY;
+        try {
+            const request = new OpenRouterAdapter();
+            const result = await request.parseTaste('Malayalam and Tamil crime TV series from this year');
+            assert.deepEqual(result.languages, ['ml', 'ta']);
+            assert.equal(result.mediaType, 'tv');
+            assert(result.fallback);
+            assert.equal(result.yearRange?.to, new Date().getUTCFullYear());
+        } finally {
+            if (original !== undefined) process.env.OPENROUTER_API_KEY = original;
+        }
+    }],
+    ['moderation flags a matching word and preserves words containing that substring', async () => {
+        assert((await checkModeration('hate propaganda')).flagged);
+        assert.equal((await checkModeration('a thriller about a killer')).flagged, false);
+    }],
+];
 
-            if (test.expected.needsConfirmation) {
-                // This is a moderation test case. 
-                // We should check moderation service, but here we are testing the provider.
-                // The provider doesn't do moderation. 
-                // So we skip provider call for this case or check if we can import moderation service.
-                console.log('  Skipping moderation test in provider runner (handled in controller)');
-                passed++;
-                continue;
-            }
-
-            const result = await provider.parseTaste(test.input);
-
-            // Basic validation
-            let match = true;
-            if (test.expected.languages) {
-                if (!result.languages || !test.expected.languages.every((l: string) => result.languages.includes(l))) match = false;
-            }
-            if (test.expected.genres) {
-                if (!result.genres || !test.expected.genres.every((g: string) => result.genres?.some((rg: any) => rg.name.toLowerCase().includes(g.toLowerCase())))) match = false;
-            }
-            // ... add more checks
-
-            if (match) {
-                console.log('  PASS');
-                passed++;
-            } else {
-                console.log('  FAIL');
-                console.log('  Expected:', test.expected);
-                console.log('  Got:', result);
-                failed++;
-            }
-        } catch (error) {
-            console.error('  ERROR:', error);
-            failed++;
+async function run() {
+    if (process.argv.includes('--live')) {
+        dotenv.config();
+        if (!process.env.OPENROUTER_API_KEY) throw new Error('OPENROUTER_API_KEY is required for the live suite');
+        cases.length = 0;
+        const provider = new OpenRouterAdapter();
+        const fixtures = JSON.parse(readFileSync(path.join(__dirname, 'testCases.json'), 'utf8'));
+        for (const fixture of fixtures) {
+            const { input, expected } = fixture;
+            cases.push([`live ${cases.length + 1}`, async () => {
+                if (expected.needsConfirmation) {
+                    assert((await checkModeration(input)).flagged);
+                    return;
+                }
+                const result = await provider.parseTaste(input);
+                assert(!result.fallback, 'Provider returned a fallback');
+                for (const language of expected.languages ?? []) assert(result.languages.includes(language));
+                for (const genre of expected.genres ?? []) {
+                    assert(result.genres?.some(entry => entry.name.toLowerCase().includes(genre.toLowerCase())));
+                }
+                for (const mood of expected.moods ?? []) {
+                    assert(result.moods?.some(value => value.toLowerCase().includes(mood.toLowerCase())));
+                }
+                if (expected.mediaType) assert.equal(result.mediaType, expected.mediaType);
+                if (expected.yearRange) assert.deepEqual(result.yearRange, expected.yearRange);
+                if (expected.exactMatchTitle) assert.deepEqual(result.exactMatchTitle, expected.exactMatchTitle);
+            }]);
         }
     }
 
-    console.log(`\nTests completed. Passed: ${passed}, Failed: ${failed}`);
+    let failed = 0;
+    for (const [name, test] of cases) {
+        try {
+            await test();
+            console.log('PASS', name);
+        } catch (error) {
+            console.error('FAIL', name, error instanceof Error ? error.message : 'Unknown error');
+            failed += 1;
+        }
+    }
+    console.log(`${cases.length - failed} passed, ${failed} failed`);
+    if (failed) process.exitCode = 1;
 }
 
-runTests();
+void run().catch(error => {
+    console.error(error instanceof Error ? error.message : 'Test run failed');
+    process.exitCode = 1;
+});

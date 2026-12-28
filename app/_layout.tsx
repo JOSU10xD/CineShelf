@@ -1,8 +1,7 @@
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { AnimatedSplash } from '../components/AnimatedSplash';
 import { Drawer } from '../components/Drawer';
 import { AppProvider } from '../contexts/AppContext';
 import { AuthProvider } from '../contexts/AuthContext';
@@ -10,19 +9,22 @@ import { DrawerProvider } from '../contexts/DrawerContext';
 import { ProfileProvider } from '../contexts/ProfileContext';
 import { ThemeProvider, useTheme } from '../contexts/ThemeContext';
 import { ThemeProvider as NavigationProvider, DarkTheme, DefaultTheme } from '@react-navigation/native';
+import { ensureBackgroundSync } from '../services/backgroundSync';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
 
 function RootLayoutNav() {
-    const [splashComplete, setSplashComplete] = useState(false);
-    const { user, loading: authLoading } = useAuth();
-    const { profile, loading: profileLoading } = useUserProfile(user?.uid);
+    const { user, signOut, loading: authLoading } = useAuth();
+    const { profile, loading: profileLoading, preparingCloud } = useUserProfile(user?.uid);
     const segments = useSegments();
     const router = useRouter();
-    const { theme } = useTheme();
+    const { theme, reducedMotion } = useTheme();
+    useEffect(() => {
+        if (user && !user.uid.startsWith('guest_')) void ensureBackgroundSync();
+    }, [user]);
 
     useEffect(() => {
-        if (authLoading || profileLoading) return;
+        if (authLoading || profileLoading || preparingCloud) return;
 
         const inAuthGroup = (segments[0] as string) === 'auth';
         const inProfileSetup = (segments[0] as string) === 'profile-setup';
@@ -34,7 +36,7 @@ function RootLayoutNav() {
         } else if (user && profile && profile.preferences && inAuthGroup) {
             router.replace('/(tabs)/discover' as any);
         }
-    }, [user, profile, authLoading, profileLoading, segments, router]);
+    }, [user, profile, authLoading, profileLoading, preparingCloud, segments, router]);
 
     const baseTheme = theme.dark ? DarkTheme : DefaultTheme;
     const navTheme = {
@@ -56,25 +58,31 @@ function RootLayoutNav() {
             <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
                 <Stack screenOptions={{
                     headerShown: false,
-                    animation: 'slide_from_right',
-                    animationDuration: 350,
+                    animation: reducedMotion ? 'none' : 'slide_from_right',
+                    animationDuration: 220,
                     gestureEnabled: true,
                     gestureDirection: 'horizontal',
                     contentStyle: { backgroundColor: theme.colors.background },
                 }}>
                     <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                    <Stack.Screen name="auth" options={{ headerShown: false, animation: 'fade' }} />
+                    <Stack.Screen name="auth" options={{ headerShown: false, animation: reducedMotion ? 'none' : 'fade' }} />
                     <Stack.Screen name="profile-setup" options={{ headerShown: false }} />
-                    <Stack.Screen name="movie/[id]" options={{ headerShown: false, animation: 'slide_from_right' }} />
+                    <Stack.Screen name="movie/[id]" options={{ headerShown: false }} />
                     <Stack.Screen name="settings" options={{ presentation: 'card', headerShown: false }} />
                     <Stack.Screen name="about" options={{ presentation: 'modal', headerShown: false }} />
                 </Stack>
 
-                {!splashComplete && (
-                    <AnimatedSplash 
-                        ready={!authLoading && !profileLoading} 
-                        onFinish={() => setSplashComplete(true)} 
-                    />
+                {(authLoading || profileLoading || preparingCloud) && (
+                    <View style={[StyleSheet.absoluteFill, styles.waiting, { backgroundColor: theme.colors.background }]}>
+                        <Text style={[styles.brand, { color: theme.colors.text }]}>CineShelf</Text>
+                        {preparingCloud ? <>
+                            <Text style={{ color: theme.colors.secondary }}>Connecting to your saved profile…</Text>
+                            <Pressable onPress={() => void signOut().catch(() => {})} style={styles.signOut} accessibilityRole="button">
+                                <Text style={{ color: theme.colors.primary }}>Sign out</Text>
+                            </Pressable>
+                        </>
+                            : <ActivityIndicator color={theme.colors.primary} />}
+                    </View>
                 )}
             </View>
         </NavigationProvider>
@@ -82,6 +90,11 @@ function RootLayoutNav() {
 }
 
 export default function RootLayout() {
+    const [mounted, setMounted] = useState(Platform.OS !== 'web');
+    useEffect(() => { setMounted(true); }, []);
+    // Static rendering and the first browser paint share the same shell.
+    // Auth, local preferences and viewport-sized navigation load after hydration.
+    if (!mounted) return <View style={styles.container} />;
     // Polyfill for window.ethereum to prevent crashes in some environments
     if (typeof window !== 'undefined' && !(window as any).ethereum) {
         try {
@@ -112,6 +125,9 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
+    waiting: { alignItems: 'center', justifyContent: 'center', gap: 14 },
+    signOut: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
+    brand: { fontSize: 34, fontWeight: '800' },
     container: {
         flex: 1,
         backgroundColor: '#121212', // Prevent white flash

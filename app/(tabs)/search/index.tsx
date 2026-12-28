@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -13,8 +14,9 @@ import {
 } from 'react-native';
 import { ImageWithFallback } from '../../../components/ImageWithFallback';
 import { Toast } from '../../../components/Toast';
-import { useApp } from '../../../contexts/AppContext';
+import { useApp, useSearchState } from '../../../contexts/AppContext';
 import { useTheme } from '../../../contexts/ThemeContext';
+import { isMediaType, mediaKey } from '../../../services/mediaIdentity';
 import { tmdbService } from '../../../services/tmdb';
 import { TMDBSearchResult } from '../../../types/tmdb';
 
@@ -22,8 +24,11 @@ export default function SearchScreen() {
     const [query, setQuery] = useState('');
     const [suggestions, setSuggestions] = useState<TMDBSearchResult[]>([]);
     const [loading, setLoading] = useState(false);
+    const [searchError, setSearchError] = useState(false);
     const [searching, setSearching] = useState(false);
-    const { searchState, updateSearchState, addToWatchlist, removeFromWatchlist, watchlist } = useApp();
+    const { searchState, updateSearchState } = useSearchState();
+    const { addToWatchlist, removeFromWatchlist, watchlist } = useApp();
+    const focused = useIsFocused();
     const { theme } = useTheme();
     const router = useRouter();
 
@@ -35,50 +40,63 @@ export default function SearchScreen() {
         setToastVisible(true);
     };
 
-    const timeoutRef = useRef<number | null>(null);
+    const request = useRef<AbortController | null>(null);
+    const pending = useRef(new Set<string>());
+    const [suggest, setSuggest] = useState(false);
 
     useEffect(() => {
-        if (searchState.query) {
-            setQuery(searchState.query);
-        }
-    }, [searchState.query]);
+        if (!focused || !suggest || query.trim().length < 3) return;
+        const controller = new AbortController();
+        const timer = setTimeout(async () => {
+            const result = await tmdbService.getSuggestions(query.trim(), controller.signal);
+            if (!controller.signal.aborted) setSuggestions(result);
+        }, 300);
+        return () => { clearTimeout(timer); controller.abort(); };
+    }, [query, focused, suggest]);
 
     useEffect(() => {
-        if (timeoutRef.current !== null) {
-            clearTimeout(timeoutRef.current);
-            timeoutRef.current = null;
-        }
-
-        if (query.length > 2) {
-            timeoutRef.current = setTimeout(async () => {
-                const results = await tmdbService.getSuggestions(query);
-                setSuggestions(results as TMDBSearchResult[]);
-            }, 300) as unknown as number;
-        } else {
-            setSuggestions([]);
-        }
-
+        if (!focused) return;
         return () => {
-            if (timeoutRef.current !== null) {
-                clearTimeout(timeoutRef.current);
-            }
+            request.current?.abort();
+            setLoading(false);
+            setSuggest(false);
+            setSuggestions([]);
         };
-    }, [query]);
+    }, [focused]);
+
+    const changeQuery = (value: string) => {
+        request.current?.abort();
+        setLoading(false);
+        setQuery(value);
+        setSuggestions([]);
+        setSuggest(true);
+        setSearching(false);
+    };
 
     const handleSearch = async () => {
-        if (!query.trim()) return;
-
+        const text = query.trim();
+        if (!text) return;
+        request.current?.abort();
+        const controller = new AbortController();
+        request.current = controller;
         setLoading(true);
+        setSearchError(false);
         setSearching(true);
-        Keyboard.dismiss();
-
-        const results = await tmdbService.searchMovies(query);
         setSuggestions([]);
-        updateSearchState({ results, query });
-        setLoading(false);
+        setSuggest(false);
+        Keyboard.dismiss();
+        try {
+            const results = await tmdbService.searchMovies(text, controller.signal);
+            if (!controller.signal.aborted) updateSearchState({ results, query: text });
+        } catch {
+            if (!controller.signal.aborted) setSearchError(true);
+        } finally {
+            if (!controller.signal.aborted) setLoading(false);
+        }
     };
 
     const handleSuggestionSelect = (item: TMDBSearchResult) => {
+        setSuggest(false);
         setQuery(item.title || item.name || '');
         setSuggestions([]);
         router.push({
@@ -95,17 +113,27 @@ export default function SearchScreen() {
         } as any);
     };
 
-    const isInWatchlist = (movie: TMDBSearchResult) => {
-        return watchlist.some(item => item.movieId === String(movie.id) && (item.media_type || 'movie') === (movie.media_type || 'movie'));
-    };
+    const isInWatchlist = (movie: TMDBSearchResult) => (
+        isMediaType(movie.media_type) && watchlist.some(item => item.key === mediaKey(movie.media_type, movie.id))
+    );
 
-    const handleWatchlistToggle = (item: TMDBSearchResult) => {
-        if (isInWatchlist(item)) {
-            removeFromWatchlist(item.id, item.media_type || 'movie');
-            showToast('Removed from Watchlist');
-        } else {
-            addToWatchlist(item);
-            showToast('Added to Watchlist');
+    const handleWatchlistToggle = async (item: TMDBSearchResult) => {
+        if (!isMediaType(item.media_type)) return;
+        const key = mediaKey(item.media_type, item.id);
+        if (pending.current.has(key)) return;
+        pending.current.add(key);
+        try {
+            if (isInWatchlist(item)) {
+                await removeFromWatchlist(item.id, item.media_type);
+                showToast('Removed from Watchlist');
+            } else {
+                await addToWatchlist(item);
+                showToast('Added to Watchlist');
+            }
+        } catch {
+            showToast('Couldn?t save the watchlist change');
+        } finally {
+            pending.current.delete(key);
         }
     };
 
@@ -176,24 +204,26 @@ export default function SearchScreen() {
                     placeholder="Search movies or TV shows..."
                     placeholderTextColor={theme.colors.secondary}
                     value={query}
-                    onChangeText={setQuery}
+                    onChangeText={changeQuery}
                     onSubmitEditing={handleSearch}
                     returnKeyType="search"
                 />
                 <TouchableOpacity
                     style={[styles.searchButton, { backgroundColor: theme.colors.primary }]}
                     onPress={handleSearch}
+                    accessibilityRole="button" accessibilityLabel="Search titles"
                 >
                     <Ionicons name="search" size={20} color="#fff" />
                 </TouchableOpacity>
             </View>
 
-            {suggestions.length > 0 && (
+            {suggest && suggestions.length > 0 && (
                 <View style={[styles.suggestionsContainer, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
                     <FlatList
                         data={suggestions}
                         renderItem={renderSuggestion}
-                        keyExtractor={(item) => `${item.id}-${item.media_type}`}
+                        keyExtractor={(item) => mediaKey(item.media_type, item.id)}
+                        keyboardShouldPersistTaps="handled"
                         style={styles.suggestionsList}
                     />
                 </View>
@@ -207,12 +237,15 @@ export default function SearchScreen() {
 
             {searching && !loading && (
                 <FlatList
-                    data={searchState.results}
+                    data={searchError ? [] : searchState.results}
                     renderItem={renderMovie}
-                    keyExtractor={(item) => `${item.id}-${item.media_type}`}
+                    keyExtractor={(item) => mediaKey(item.media_type, item.id)}
                     style={styles.resultsList}
                     showsVerticalScrollIndicator={false}
                     contentContainerStyle={styles.resultsContent}
+                    ListEmptyComponent={<Text accessibilityLiveRegion="polite" style={{ color: theme.colors.secondary }}>
+                        {searchError ? 'Search is temporarily unavailable. Try again.' : 'No films or series matched.'}
+                    </Text>}
                 />
             )}
 
@@ -234,7 +267,6 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
         padding: 16,
-        paddingTop: 60,
     },
     searchContainer: {
         flexDirection: 'row',

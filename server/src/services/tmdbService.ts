@@ -1,192 +1,83 @@
 import axios from 'axios';
+import NodeCache from 'node-cache';
 
-const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-
-interface Genre {
+export type MediaType = 'movie' | 'tv';
+export interface TmdbMedia {
     id: number;
-    name: string;
+    title?: string;
+    name?: string;
+    original_title?: string;
+    original_name?: string;
+    original_language?: string;
+    release_date?: string;
+    first_air_date?: string;
+    poster_path?: string | null;
+    media_type?: MediaType;
+    adult?: boolean;
+    genre_ids?: number[];
+    vote_count?: number;
+    vote_average?: number;
+    overview?: string;
+    job?: string;
 }
 
-class TmdbService {
-    private apiKey: string = '';
-    private genres: Map<string, number> = new Map();
-    private genreList: Genre[] = [];
+const cache = new NodeCache({ stdTTL: 900, maxKeys: 220, useClones: false });
+const client = axios.create({ baseURL: 'https://api.themoviedb.org/3', timeout: 5500 });
+let retryAfter = 0;
 
-    initialize() {
-        this.apiKey = process.env.TMDB_API_KEY || '';
-        if (!this.apiKey) {
-            console.warn('TMDB_API_KEY not set.');
-        }
-        this.fetchGenres();
-    }
-
-    private async fetchGenres(retries = 3, delay = 1000) {
-        if (!this.apiKey) return;
-
-        const https = require('https');
-
-        const client = axios.create({
-            baseURL: TMDB_BASE_URL,
-            timeout: 10000,
-            params: { api_key: this.apiKey },
-            httpsAgent: new https.Agent({ family: 4 }) // Force IPv4
+async function request<T>(path: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+    const key = JSON.stringify([path, params]);
+    const cached = cache.get<T>(key);
+    if (cached) return cached;
+    if (!process.env.TMDB_API_KEY || Date.now() < retryAfter) throw new Error('TMDb unavailable');
+    try {
+        const response = await client.get<T>(path, {
+            params: { api_key: process.env.TMDB_API_KEY, language: 'en-US', ...params },
+            signal,
         });
-
-        for (let i = 0; i < retries; i++) {
-            try {
-                const response = await client.get('/genre/movie/list');
-                this.genreList = response.data.genres;
-                this.genreList.forEach((g) => {
-                    this.genres.set(g.name.toLowerCase(), g.id);
-                });
-                console.log(`Loaded ${this.genres.size} genres from TMDb`);
-                return; // Success
-            } catch (error: any) {
-                const isLastAttempt = i === retries - 1;
-                console.warn(`Attempt ${i + 1}/${retries} to fetch genres failed: ${error.message}`);
-
-                if (isLastAttempt) {
-                    console.error('Failed to fetch genres after multiple attempts. Server may not function correctly.');
-                    // Don't crash the process, potentially retry later or run with empty genres
-                } else {
-                    await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, i))); // Exponential backoff
-                }
-            }
+        if (cache.keys().length >= 220) cache.del(cache.keys()[0]);
+        cache.set(key, response.data);
+        return response.data;
+    } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 429) {
+            const header = String(error.response.headers['retry-after'] ?? '10');
+            const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+            retryAfter = Date.now() + (Number.isFinite(delay) ? Math.max(1000, delay) : 10_000);
         }
+        throw new Error('TMDb request failed');
     }
+}
 
-    getGenreId(name: string): number | undefined {
-        let cleanName = name.toLowerCase().trim();
-        if (cleanName === 'anime' || cleanName === 'animated') {
-            cleanName = 'animation';
-        }
-        if (cleanName === 'sci-fi' || cleanName === 'scifi' || cleanName === 'science-fiction') {
-            cleanName = 'science fiction';
-        }
-        return this.genres.get(cleanName);
-    }
-
-    async discoverMovies(params: any) {
+export const tmdbService = {
+    discover: (type: MediaType, filters: object, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[]; total_pages: number }>(`/discover/${type}`, {
+            include_adult: false, ...(type === 'movie' ? { include_video: false } : {}),
+            sort_by: 'popularity.desc', ...filters,
+        }, signal),
+    search: (type: MediaType, query: string, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[] }>(`/search/${type}`, { query, include_adult: false }, signal),
+    similar: (type: MediaType, id: number, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[] }>(`/${type}/${id}/recommendations`, { page: 1 }, signal),
+    searchPeople: (query: string, signal?: AbortSignal) =>
+        request<{ results: { id: number; name: string; original_name?: string; adult?: boolean }[] }>('/search/person', {
+            query, include_adult: false,
+        }, signal),
+    credits: (id: number, signal?: AbortSignal) =>
+        request<{ cast: TmdbMedia[]; crew: TmdbMedia[] }>(`/person/${id}/combined_credits`, {}, signal),
+    appMetadata: (path: string, query?: string) => {
+        if (path === 'search/multi' && query) return request('/search/multi', { query, include_adult: false });
+        if (path === 'trending/all/week') return request('/trending/all/week');
+        if (path === 'discover/movie') return request('/discover/movie', { sort_by: 'popularity.desc', include_adult: false });
+        if (path === 'genre/movie/list') return request('/genre/movie/list');
+        if (/^(movie|tv)\/\d{1,12}$/.test(path)) return request('/' + path, { append_to_response: 'credits,images' });
+        return undefined;
+    },
+    healthCheck: async () => {
         try {
-            const response = await axios.get(`${TMDB_BASE_URL}/discover/movie`, {
-                params: {
-                    api_key: this.apiKey,
-                    include_adult: false,
-                    include_video: false,
-                    language: 'en-US',
-                    sort_by: 'popularity.desc',
-                    ...params,
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb discover error: ${error.message}`);
-            if (error.response) {
-                console.error(`Status: ${error.response.status}, Data: ${JSON.stringify(error.response.data)}`);
-            }
-            return { results: [] };
-        }
-    }
-    async searchMovie(query: string) {
-        try {
-            const response = await axios.get(`${TMDB_BASE_URL}/search/movie`, {
-                params: {
-                    api_key: this.apiKey,
-                    query: query,
-                    include_adult: false,
-                    language: 'en-US'
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb search error for query "${query}": ${error.message}`);
-            return { results: [] };
-        }
-    }
-
-    async getSimilarMovies(movieId: number | string) {
-        try {
-            const response = await axios.get(`${TMDB_BASE_URL}/movie/${movieId}/recommendations`, {
-                params: {
-                    api_key: this.apiKey,
-                    language: 'en-US',
-                    page: 1
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb getSimilarMovies error for movie ${movieId}: ${error.message}`);
-            return { results: [] };
-        }
-    }
-
-    async discoverTv(params: any) {
-        try {
-            const response = await axios.get(`${TMDB_BASE_URL}/discover/tv`, {
-                params: {
-                    api_key: this.apiKey,
-                    include_adult: false,
-                    language: 'en-US',
-                    sort_by: 'popularity.desc',
-                    ...params,
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb discover TV error: ${error.message}`);
-            return { results: [] };
-        }
-    }
-
-    async searchTv(query: string) {
-        try {
-            const response = await axios.get(`${TMDB_BASE_URL}/search/tv`, {
-                params: {
-                    api_key: this.apiKey,
-                    query: query,
-                    include_adult: false,
-                    language: 'en-US'
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb search TV error for query "${query}": ${error.message}`);
-            return { results: [] };
-        }
-    }
-
-    async getSimilarTv(tvId: number | string) {
-        try {
-            const response = await axios.get(`${TMDB_BASE_URL}/tv/${tvId}/recommendations`, {
-                params: {
-                    api_key: this.apiKey,
-                    language: 'en-US',
-                    page: 1
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb getSimilarTv error for TV show ${tvId}: ${error.message}`);
-            return { results: [] };
-        }
-    }
-
-    async healthCheck(): Promise<boolean> {
-        try {
-            await axios.get(`${TMDB_BASE_URL}/genre/movie/list`, {
-                params: { api_key: this.apiKey },
-            });
+            await request('/configuration');
             return true;
-        } catch (error) {
+        } catch {
             return false;
         }
-    }
-}
-
-export const tmdbService = new TmdbService();
+    },
+};

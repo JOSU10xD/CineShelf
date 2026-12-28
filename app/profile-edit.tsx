@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import React, { useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
@@ -19,7 +19,6 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useUserProfile } from '../hooks/useUserProfile';
-import { db } from '../services/firebase';
 
 // Avatar assets mapping (same as Drawer)
 const AVATARS: Record<string, any> = {
@@ -33,32 +32,37 @@ export default function ProfileEditScreen() {
     const router = useRouter();
     const { theme } = useTheme();
     const { user } = useAuth();
-    const { profile } = useUserProfile(user?.uid);
+    const { profile, saveUserProfile } = useUserProfile(user?.uid);
 
+    const insets = useSafeAreaInsets();
+    const pending = useRef(false);
+    const edited = useRef(false);
     const [username, setUsername] = useState(profile?.username || '');
     const [selectedAvatar, setSelectedAvatar] = useState(String(profile?.avatarId || '1'));
     const [saving, setSaving] = useState(false);
 
+    useEffect(() => {
+        if (profile && !edited.current) {
+            setUsername(profile.username);
+            setSelectedAvatar(String(profile.avatarId));
+        }
+    }, [profile]);
     const handleSave = async () => {
-        if (!user) return;
+        if (!user || pending.current) return;
         if (!username.trim()) {
             Alert.alert('Error', 'Username cannot be empty');
             return;
         }
 
+        pending.current = true;
         setSaving(true);
         try {
-            const userRef = doc(db, 'users', user.uid);
-            await updateDoc(userRef, {
-                username: username.trim(),
-                avatarId: parseInt(selectedAvatar),
-                updatedAt: serverTimestamp()
-            });
+            await saveUserProfile({ uid: user.uid, username: username.trim(), avatarId: Number(selectedAvatar) });
             router.back();
-        } catch (error) {
-            console.error("Error updating profile:", error);
+        } catch {
             Alert.alert('Error', 'Failed to update profile');
         } finally {
+            pending.current = false;
             setSaving(false);
         }
     };
@@ -68,7 +72,7 @@ export default function ProfileEditScreen() {
             style={[styles.container, { backgroundColor: theme.colors.background }]}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-            <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+            <View style={[styles.header, { borderBottomColor: theme.colors.border, paddingTop: insets.top + 12 }]}>
                 <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
                     <Ionicons name="arrow-back" size={24} color={theme.colors.text} />
                 </TouchableOpacity>
@@ -86,14 +90,15 @@ export default function ProfileEditScreen() {
                 </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.content}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 16 }]}>
                 <View style={styles.section}>
                     <Text style={[styles.label, { color: theme.colors.secondary }]}>Choose Avatar</Text>
                     <View style={styles.avatarGrid}>
                         {Object.keys(AVATARS).map((id) => (
                             <Pressable
                                 key={id}
-                                onPress={() => setSelectedAvatar(id)}
+                                onPress={() => { edited.current = true; setSelectedAvatar(id); }}
+                                accessibilityRole="radio" accessibilityState={{ checked: selectedAvatar === id }} accessibilityLabel={`Avatar ${id}`}
                                 style={[
                                     styles.avatarOption,
                                     selectedAvatar === id && { borderColor: theme.colors.primary, borderWidth: 3 }
@@ -122,7 +127,7 @@ export default function ProfileEditScreen() {
                             }
                         ]}
                         value={username}
-                        onChangeText={setUsername}
+                        onChangeText={value => { edited.current = true; setUsername(value); }}
                         placeholder="Enter username"
                         placeholderTextColor={theme.colors.secondary}
                         maxLength={20}
@@ -142,7 +147,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
         padding: 16,
-        paddingTop: 60,
         borderBottomWidth: 1,
     },
     backButton: {

@@ -1,54 +1,33 @@
 import { Request, Response } from 'express';
-import { auth } from '../services/firebaseService';
+import { z } from 'zod';
 import { checkModeration } from '../services/moderationService';
+import { requestUser } from '../services/requestAuth';
 import { OpenRouterAdapter } from '../services/taste/openRouterAdapter';
 
-const provider = new OpenRouterAdapter(); // Could be dynamic based on env
+const provider = new OpenRouterAdapter();
+const body = z.object({ text: z.string().trim().min(1).max(1600) });
 
-export const interpretTaste = async (req: Request, res: Response) => {
+export async function interpretTaste(req: Request, res: Response) {
     try {
-        const token = req.headers.authorization?.split('Bearer ')[1];
-        if (token && token !== 'undefined') {
-            try {
-                await auth.verifyIdToken(token);
-            } catch (e) {
-                // If token is invalid (e.g. expired guest token?), we might want to fail or just continue?
-                // For interpret-taste (stateless), we can continue.
-            }
-        }
-        // Proceed even if no token (Guest AI use is allowed)
-
-        const { text } = req.body;
-        if (!text) {
-            res.status(400).json({ error: 'Text is required' });
-            return;
-        }
-
-        // Moderation check
+        await requestUser(req);
+    } catch {
+        res.status(401).json({ error: 'Invalid authentication' });
+        return;
+    }
+    const request = body.safeParse(req.body);
+    if (!request.success) {
+        res.status(400).json({ error: 'Enter a taste prompt of 1–1600 characters' });
+        return;
+    }
+    try {
+        const { text } = request.data;
         const moderation = await checkModeration(text);
         if (moderation.flagged) {
-            res.json({
-                needsConfirmation: true,
-                sanitizedSuggestion: moderation.sanitized,
-                explain: moderation.reason
-            });
+            res.json({ needsConfirmation: true, sanitizedSuggestion: moderation.sanitized, explain: moderation.reason });
             return;
         }
-
-        const constraints = await provider.parseTaste(text);
-        res.json(constraints);
-    } catch (error: any) {
-        console.error('Interpret taste error:', error);
-
-        // Handle Firebase Auth errors (nested or top-level)
-        const errorCode = error.code || error.errorInfo?.code;
-        const errorMessage = error.message || '';
-
-        if (errorCode?.startsWith('auth/') || errorMessage.includes('Decoding Firebase ID token failed')) {
-            res.status(401).json({ error: 'Unauthorized', details: 'Invalid or expired token' });
-            return;
-        }
-
-        res.status(500).json({ error: 'Internal server error', details: error.message });
+        res.json(await provider.parseTaste(text));
+    } catch {
+        res.status(503).json({ error: 'Taste interpretation is temporarily unavailable' });
     }
-};
+}

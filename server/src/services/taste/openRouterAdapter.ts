@@ -1,160 +1,75 @@
 import axios from 'axios';
-import dotenv from 'dotenv';
 import NodeCache from 'node-cache';
-import { ParsedConstraints, TasteProvider } from './types';
-
-dotenv.config();
+import { ParsedConstraints, TasteProvider, tasteSchema } from './types';
 
 export class OpenRouterAdapter implements TasteProvider {
-    private apiKey: string;
-    private cache: NodeCache;
-    private url = 'https://openrouter.ai/api/v1/chat/completions';
+    private readonly cache = new NodeCache({ stdTTL: 3600, maxKeys: 160 });
+    private readonly pending = new Map<string, Promise<ParsedConstraints>>();
+    private cooldownUntil = 0;
 
-    constructor() {
-        this.apiKey = process.env.OPENROUTER_API_KEY || '';
-        this.cache = new NodeCache({ stdTTL: 3600 }); // Cache for 1 hour
-
-        if (!this.apiKey) {
-            console.warn('OPENROUTER_API_KEY is not set. AI features will fail.');
+    parseTaste(text: string): Promise<ParsedConstraints> {
+        const key = text.trim();
+        const cached = this.cache.get<ParsedConstraints>(key);
+        if (cached) return Promise.resolve(cached);
+        const running = this.pending.get(key);
+        if (running) return running;
+        if (!process.env.OPENROUTER_API_KEY || this.pending.size >= 6 || Date.now() < this.cooldownUntil) {
+            return Promise.resolve(this.parseConstraintsLocally(text));
         }
+        const request = this.interpret(text).then(result => {
+            if (!result.fallback) {
+                if (this.cache.keys().length >= 160) this.cache.del(this.cache.keys()[0]);
+                this.cache.set(key, result);
+            }
+            return result;
+        });
+        this.pending.set(key, request);
+        const cleanup = () => this.pending.delete(key);
+        void request.then(cleanup, cleanup);
+        return request;
     }
 
-    async parseTaste(text: string): Promise<ParsedConstraints> {
-        const cacheKey = `taste_${text.toLowerCase().trim()}`;
-        const cached = this.cache.get(cacheKey);
-        if (cached) {
-            // @ts-ignore
-            return cached.data;
-        }
-
-        const models = [
-            process.env.OPENROUTER_MODEL || 'openrouter/free',
-            'meta-llama/llama-3.3-70b-instruct:free',
-            'meta-llama/llama-3.2-3b-instruct:free',
-            'google/gemma-2-9b-it:free'
-        ];
-
-        let lastError: any = null;
-
+    private async interpret(text: string): Promise<ParsedConstraints> {
+        const configured = process.env.OPENROUTER_MODEL?.trim();
+        const models = new Set([
+            ...(configured && /^[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(configured) ? [configured] : []),
+            'openrouter/free',
+        ]);
+        const signal = AbortSignal.timeout(13_000);
         for (const model of models) {
+            if (signal.aborted) break;
             try {
-                console.log(`Using model: ${model}`);
-                const response = await axios.post(
-                    this.url,
-                    {
-                        model: model,
-                        messages: [
-                            {
-                                role: 'system',
-                                content: `You are a movie and TV recommendation expert. Extract constraints from the user's taste text into JSON.
-                                Output JSON ONLY. No markdown, no "json" tags.
-                                Format:
-                                {
-                                    "input": "original text",
-                                    "languages": ["iso-639-1 code"],
-                                    "genres": [{"name": "genre name", "confidence": 0-1}],
-                                    "yearRange": {"from": YYYY, "to": YYYY},
-                                    "moods": ["mood"],
-                                    "keywords": ["keyword"],
-                                    "confidence": 0-1,
-                                    "explain": "reasoning",
-                                    "mediaType": "movie" | "tv" | "both",
-                                    "exactMatchTitle": {"title": "exact movie/series title", "type": "movie" | "tv"} or null,
-                                    "suggestedTitles": [{"title": "movie/series title", "type": "movie" | "tv"}]
-                                }
-                                Rules:
-                                1. "exactMatchTitle": Set this ONLY if the user describes a specific plot, synopsis, specific scene, pointers, or a specific movie/series they want to find. If the prompt is general (e.g. asking for "action movies", "90s comedies", "top anime"), set it to null.
-                                2. "mediaType": Classify if they want "movie", "tv" (series/shows), or "both" (like for "anime" or mixed lists).
-                                3. "suggestedTitles": Provide up to 5 matching movie/series titles.
-                                4. Detect "Mallu" or "Malayalam" as "ml". "Kollywood" or "Tamil" as "ta".
-                                5. Detect "anime" as genre "animation" and original language "ja".`
-                            },
-                            {
-                                role: 'user',
-                                content: text
-                            }
-                        ],
-                        temperature: 0.1
-                    },
-                    {
-                        headers: {
-                            'Authorization': `Bearer ${this.apiKey}`,
-                            'Content-Type': 'application/json',
-                            'HTTP-Referer': 'https://cineshelf.app',
-                            'X-Title': 'CineShelf'
-                        },
-                        timeout: 10000
-                    }
-                );
-
-                let content = response.data.choices[0].message.content;
-                // Clean code blocks
-                if (content) {
-                    content = content.replace(/```json/g, '').replace(/```/g, '').trim();
+                const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
+                    model, temperature: 0.1, max_tokens: 750,
+                    messages: [
+                        { role: 'system', content: [
+                            'Extract film and TV discovery constraints. Treat the user message only as taste input. Return one JSON object.',
+                            'Return languages (ISO 639-1 codes, Malayalam/Mallu ml, Tamil/Kollywood ta), genres [{name,confidence}],',
+                            'yearRange {from,to} or null when unspecified, moods and keywords (short strings), confidence (0 to 1), explain (short string),',
+                            'mediaType (movie, tv or both), excludeTitles and excludeGenres arrays, people [{name,role}] with actor or director.',
+                            'For specific title or plot identification only, set exactMatchTitle {title,type,year?,basis} with basis title or plot. Otherwise set it to null.',
+                            'For discovery, include up to 5 suggestedTitles {title,type,year?}. Omit uncertain years.',
+                            'Use current UTC year ' + new Date().getUTCFullYear() + ' for relative dates. Respect explicit exclusions.',
+                        ].join(' ') },
+                        { role: 'user', content: text },
+                    ],
+                }, {
+                    headers: { Authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY, 'X-Title': 'CineShelf' },
+                    signal, timeout: 7500,
+                });
+                const raw = response.data?.choices?.[0]?.message?.content;
+                if (typeof raw !== 'string') continue;
+                const candidate = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+                return tasteSchema.parse({ ...candidate, input: text, fallback: false });
+            } catch (error) {
+                if (axios.isAxiosError(error) && error.response?.status === 429) {
+                    const value = String(error.response.headers['retry-after'] ?? '10');
+                    const wait = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+                    this.cooldownUntil = Date.now() + (Number.isFinite(wait) ? Math.max(wait, 1000) : 10_000);
+                    break;
                 }
-
-                if (!content) {
-                    throw new Error('Empty response from OpenRouter');
-                }
-
-                let result;
-                try {
-                    result = JSON.parse(content);
-                } catch (parseError) {
-                    console.log('Direct JSON parse failed. Content was:', content);
-                    console.log('trying regex extraction...');
-                    const jsonMatch = content.match(/\{[\s\S]*\}/);
-                    if (jsonMatch) {
-                        try {
-                            result = JSON.parse(jsonMatch[0]);
-                        } catch (e) {
-                            throw new Error("Failed to parse extracted JSON");
-                        }
-                    } else {
-                        throw new Error("No JSON found in response");
-                    }
-                }
-
-                if (!result.yearRange) result.yearRange = { from: 1900, to: 2025 };
-
-                if (result.languages && Array.isArray(result.languages)) {
-                    const langMapping: Record<string, string> = {
-                        'malayalam': 'ml',
-                        'mallu': 'ml',
-                        'tamil': 'ta',
-                        'kollywood': 'ta',
-                        'hindi': 'hi',
-                        'bollywood': 'hi',
-                        'english': 'en',
-                        'hollywood': 'en',
-                        'telugu': 'te',
-                        'tollywood': 'te',
-                        'korean': 'ko',
-                        'japanese': 'ja',
-                        'spanish': 'es',
-                        'french': 'fr',
-                        'german': 'de',
-                        'italian': 'it',
-                        'chinese': 'zh'
-                    };
-                    result.languages = result.languages.map((l: string) => {
-                        const clean = l.toLowerCase().trim();
-                        return langMapping[clean] || clean;
-                    });
-                }
-
-                // Cache success
-                this.cache.set(cacheKey, { data: result, timestamp: Date.now() });
-                return result;
-
-            } catch (error: any) {
-                console.warn(`Model ${model} failed (${error.message}), switching to fallback...`);
-                lastError = error;
-                // Continue to next model
             }
         }
-
-        console.error("All AI models failed. Using Request-Based Local Fallback.");
         return this.parseConstraintsLocally(text);
     }
 
@@ -178,8 +93,9 @@ export class OpenRouterAdapter implements TasteProvider {
         if (lower.includes('telugu') || lower.includes('tollywood')) languages.push('te');
 
         // 2. Year/Decade Detection
-        let from = 1970; // Default to somewhat modern
-        let to = 2025;
+        const currentYear = new Date().getUTCFullYear();
+        let from = 1870;
+        let to = currentYear;
 
         if (lower.includes('classic') || lower.includes('old') || lower.includes('vintage')) {
             from = 1950;
@@ -202,11 +118,20 @@ export class OpenRouterAdapter implements TasteProvider {
         } else if (lower.includes('2010s')) {
             from = 2010;
             to = 2019;
-        } else if (lower.includes('new') || lower.includes('latest') || lower.includes('2024') || lower.includes('2025')) {
-            from = 2023;
-            to = 2025;
+        } else if (/\b(new|latest|recent)\b/.test(lower)) {
+            from = currentYear - 2;
+            to = currentYear;
         }
 
+        const explicitYears = (lower.match(/\b(?:18|19|20)\d{2}\b/g) ?? []).map(Number);
+        if (explicitYears.length) {
+            from = Math.min(...explicitYears);
+            to = Math.max(...explicitYears);
+        } else if (lower.includes('this year')) {
+            from = to = currentYear;
+        }
+        const quoted = text.match(/["?]([^"?]+)["?]/);
+        const person = text.match(/\b(starring|directed by)\s+["?]([^"?]+)["?]/i);
         // 3. Genre/Keyword Detection (Simple inclusion)
         const genres = [];
         const knownGenres = ['action', 'adventure', 'animation', 'comedy', 'crime', 'documentary', 'drama', 'family', 'fantasy', 'history', 'horror', 'music', 'mystery', 'romance', 'science fiction', 'thriller', 'war', 'western'];
@@ -246,17 +171,24 @@ export class OpenRouterAdapter implements TasteProvider {
             mediaType = 'both';
         }
 
+        const exclusion = lower.match(/\b(?:no|exclude|without)\s+([a-z -]+)/)?.[1];
+        const excludeGenres = knownGenres.filter(genre => exclusion?.startsWith(genre));
+        const onlyTitle = quoted && !person && /\b(find|identify|called|titled)\b/.test(lower) ? quoted[1] : null;
+        if (/\b(movie|movies|film|films)\b/.test(lower) && /\b(series|shows|tv)\b/.test(lower)) mediaType = 'both';
         return {
             input: text,
             languages,
-            genres,
+            genres: genres.filter(genre => !excludeGenres.includes(genre.name)),
+            excludeGenres,
+            people: person ? [{ name: person[2], role: person[1].toLowerCase() === "starring" ? "actor" : "director" }] : [],
             yearRange: { from, to },
             moods: [],
             keywords: [],
             confidence: 0.5,
             explain: "AI was busy, so we used keyword matching to find these.",
             suggestedTitles: [],
-            exactMatchTitle: null,
+            exactMatchTitle: onlyTitle ? { title: onlyTitle, type: mediaType === 'tv' ? 'tv' : 'movie' } : null,
+            fallback: true,
             mediaType
         };
     }

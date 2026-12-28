@@ -1,9 +1,11 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { doc, getFirestore, setDoc } from 'firebase/firestore';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+    ActivityIndicator,
     Alert,
     Image,
+    KeyboardAvoidingView,
+    Platform,
     ScrollView,
     StyleSheet,
     Text,
@@ -12,24 +14,15 @@ import {
     View,
     Modal
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
-import { useApp } from '../contexts/AppContext';
 import { recommendationApi } from '../services/recommendationApi';
+import { loadRecommendations } from '../services/recommendations';
+import type { UserProfile } from '../contexts/ProfileContext';
 import { tmdbService } from '../services/tmdb';
-import Loader from '../components/Loader';
-import CinemaLoadingInsights, { Insight } from '../components/CinemaLoadingInsights';
 import { Ionicons } from '@expo/vector-icons';
-
-const SETUP_INSIGHTS: Insight[] = [
-    { id: '1', category: 'Taste Analysis', body: 'Consulting the digital movie oracle to parse your taste...' },
-    { id: '2', category: 'Popcorn Prep', body: 'Warming up the popcorn machine and melting the butter...' },
-    { id: '3', category: 'Projector Setup', body: 'Threading the 35mm projector with cinema treasures...' },
-    { id: '4', category: 'Ticket Booth', body: 'Printing your custom virtual movie tickets...' },
-    { id: '5', category: 'Showtime', body: 'Waking up the MGM lion to start the recommendations show...' },
-    { id: '6', category: 'Curator Search', body: 'Filtering titles matching your aesthetic constraints...' }
-];
 
 // Avatar assets mapping
 const AVATARS = [
@@ -66,7 +59,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
     const { user } = useAuth();
     const { profile, saveUserProfile } = useUserProfile(user?.uid);
     const { theme } = useTheme();
-    const { setRecommendations } = useApp();
+    const insets = useSafeAreaInsets();
     const router = useRouter();
 
     const params = useLocalSearchParams();
@@ -84,9 +77,12 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
     const [selectedMoods, setSelectedMoods] = useState<string[]>([]);
     const [tasteText, setTasteText] = useState('');
     const [parsedConstraints, setParsedConstraints] = useState<any>(null);
-    const [parsing, setParsing] = useState(false);
     const [generating, setGenerating] = useState(false);
-    const [progress, setProgress] = useState(0);
+    const [stage, setStage] = useState('Saving your taste?');
+    const operation = useRef<AbortController | null>(null);
+    useEffect(() => () => operation.current?.abort(), [user?.uid]);
+    const [moderation, setModeration] = useState<string>();
+    const [tasteError, setTasteError] = useState('');
     const [showHistory, setShowHistory] = useState(false);
 
     // Track if initial profile values have been prefilled
@@ -102,7 +98,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                 setSelectedAvatarId(Number(profile.avatarId));
             }
             if (profile.preferences) {
-                if (profile.preferences.mode) {
+                if (profile.preferences.mode && !initialMode) {
                     setTasteMode(profile.preferences.mode);
                 }
                 if (profile.preferences.tasteText) {
@@ -120,7 +116,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
             }
             setIsPrefilled(true);
         }
-    }, [profile, isPrefilled]);
+    }, [profile, isPrefilled, initialMode]);
 
     useEffect(() => {
         if (step === 'taste') {
@@ -130,7 +126,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
 
     const loadGenres = async () => {
         const g = await tmdbService.getGenres();
-        setGenres(g);
+        if (g.length) setGenres(g);
     };
 
     const handleSaveProfile = async () => {
@@ -149,9 +145,8 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                 avatarId: selectedAvatarId,
             });
             setStep('taste');
-        } catch (error) {
+        } catch {
             Alert.alert('Error', 'Failed to save profile');
-            console.error(error);
         } finally {
             setSaving(false);
         }
@@ -173,190 +168,75 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
         }
     };
 
-    const handleParseTaste = async () => {
-        if (!tasteText.trim()) return;
-        setParsing(true);
-        try {
-            const result = await recommendationApi.interpretTaste(tasteText);
-            setParsedConstraints(result);
-        } catch (error) {
-            Alert.alert('Error', 'Failed to interpret taste');
-        } finally {
-            setParsing(false);
-        }
-    };
-
     const handleFinish = async () => {
-        if (!user) return;
-
-        setProgress(0);
+        if (!user || operation.current) return;
+        const text = tasteText.trim();
+        if (tasteMode === 'ai' && !text) {
+            Alert.alert('Describe your taste', 'Add a title, a plot clue, or the kinds of stories you enjoy.');
+            return;
+        }
+        const request = new AbortController();
+        operation.current = request;
         setGenerating(true);
-
-        // Organic loading progress simulation
-        let currentProgress = 0;
-        let isStalled = false;
-        let stallTimer = 0;
-        
-        // Pick random pause points (e.g. one in 30-45% range, one in 65-80% range)
-        const stallPoints = [
-            Math.floor(Math.random() * 15) + 30,
-            Math.floor(Math.random() * 15) + 65,
-        ];
-        
-        // Random final cap target between 91% and 97%
-        const maxLoadingCap = Math.floor(Math.random() * 7) + 91;
-
-        const progressInterval = setInterval(() => {
-            if (isStalled) {
-                stallTimer -= 150;
-                if (stallTimer <= 0) {
-                    isStalled = false;
-                }
-                return;
-            }
-
-            // Normal tick: increment progress by a small random step (1% to 3%)
-            const step = Math.floor(Math.random() * 3) + 1;
-            currentProgress = Math.min(currentProgress + step, maxLoadingCap);
-            setProgress(currentProgress);
-
-            // Trigger a random duration stall if we hit a stall point
-            if (stallPoints.length > 0 && currentProgress >= stallPoints[0]) {
-                stallPoints.shift();
-                isStalled = true;
-                // Stall for a random duration between 800ms and 2300ms
-                stallTimer = Math.floor(Math.random() * 1500) + 800;
-            }
-        }, 150);
-
+        setTasteError('');
+        setModeration(undefined);
         try {
-            const db = getFirestore();
-            const prefsRef = doc(db, 'users', user.uid, 'prefs', 'main');
-
+            let preferences: NonNullable<UserProfile['preferences']>;
             if (tasteMode === 'manual') {
-                const manualPrefs = {
-                    manualGenres: selectedGenres,
-                    manualMoods: selectedMoods,
-                };
-
-                // Try to save, but ignore permissions error
-                try {
-                    await setDoc(prefsRef, {
-                        ...manualPrefs,
-                        tasteText: null,
-                        lastParsedConstraints: null
-                    }, { merge: true });
-                } catch (e) { console.log("Skipping DB save (guest/perm issues)"); }
-
-                // Save to ProfileContext (handles local storage for Guest)
-                await saveUserProfile({
-                    uid: user.uid,
-                    preferences: {
-                        mode: 'manual',
-                        manualGenres: selectedGenres,
-                        manualMoods: selectedMoods
-                    }
-                });
-
-                // Pass prefs directly to bypass DB read on server
-                await recommendationApi.recommend('manual', true, manualPrefs);
-
+                preferences = { mode: 'manual', manualGenres: selectedGenres, manualMoods: selectedMoods };
             } else {
-                if (!tasteText.trim()) {
-                    Alert.alert('Details Needed', 'Please describe what you want to watch.');
-                    clearInterval(progressInterval);
-                    setGenerating(false);
+                setStage('Reading your request?');
+                const constraints = parsedConstraints?.input === text && !parsedConstraints?.needsConfirmation
+                    ? parsedConstraints
+                    : await recommendationApi.interpretTaste(user.uid, text, request.signal);
+                if (request.signal.aborted) return;
+                if (constraints?.needsConfirmation) {
+                    setModeration(String(constraints.sanitizedSuggestion ?? ''));
                     return;
                 }
-
-                // Parse first if no constraints, or if the current prompt does not match the prompt used for constraints
-                let constraints = parsedConstraints;
-                if (!constraints || !constraints.input || constraints.input.toLowerCase().trim() !== tasteText.toLowerCase().trim()) {
-                    try {
-                        constraints = await recommendationApi.interpretTaste(tasteText);
-                        setParsedConstraints(constraints);
-                    } catch (err) {
-                        console.error(err);
-                        Alert.alert('Error', 'Failed to interpret your request.');
-                        clearInterval(progressInterval);
-                        setGenerating(false);
-                        return;
-                    }
-                }
-
-                // Try to save
-                try {
-                    await setDoc(prefsRef, {
-                        tasteText: tasteText,
-                        lastParsedConstraints: constraints,
-                        manualGenres: [],
-                        manualMoods: []
-                    }, { merge: true });
-                } catch (e) { console.log("Skipping DB save (guest/perm issues)"); }
-
-                const updatedHistory = [
-                    tasteText.trim(),
-                    ...(profile?.aiPromptHistory || []).filter(p => p !== tasteText.trim())
-                ].slice(0, 10);
-
-                // Save to ProfileContext
-                await saveUserProfile({
-                    uid: user.uid,
-                    aiPromptHistory: updatedHistory,
-                    preferences: {
-                        mode: 'ai',
-                        lastParsedConstraints: constraints,
-                        tasteText: tasteText.trim()
-                    }
-                });
-
-                // Pass constraints directly
-                await recommendationApi.recommend('ai', true, { lastParsedConstraints: constraints });
+                if (typeof constraints?.input !== 'string' || !Array.isArray(constraints.languages)) throw new Error('Invalid taste response');
+                setParsedConstraints(constraints);
+                preferences = { mode: 'ai', lastParsedConstraints: constraints, tasteText: text };
             }
-
-            // Clear cached recommendations in AppContext so the Discover tab is forced to re-fetch on enter
-            setRecommendations([]);
-
-            // Success: fill up progress to 100%
-            clearInterval(progressInterval);
-            setProgress(100);
-            
-            // wait a brief moment for the user to see the 100% completion state
-            await new Promise(resolve => setTimeout(resolve, 800));
-
-            router.replace('/(tabs)/discover' as any);
-        } catch (error) {
-            clearInterval(progressInterval);
-            console.error('Finish error:', error);
-            Alert.alert('Error', 'Failed to get recommendations');
+            setStage('Saving your taste?');
+            await saveUserProfile({
+                uid: user.uid,
+                preferences,
+                ...(tasteMode === 'ai' ? { aiPromptHistory: [text, ...(profile?.aiPromptHistory ?? []).filter(value => value !== text)].slice(0, 10) } : {}),
+            });
+            if (request.signal.aborted) return;
+            setStage('Finding titles on TMDb?');
+            try {
+                await loadRecommendations(user.uid, preferences, true);
+            } catch {
+                // Discover keeps the last saved results and can resume this request.
+            }
+            if (!request.signal.aborted) router.replace('/(tabs)/discover');
+        } catch {
+            if (!request.signal.aborted) setTasteError('Could not update your taste. Please try again.');
         } finally {
-            setGenerating(false);
+            if (operation.current === request) operation.current = null;
+            if (!request.signal.aborted) setGenerating(false);
         }
     };
 
     const handleSkip = async () => {
-        if (user) {
-            try {
-                // Save empty/default preferences to mark setup as complete
-                await saveUserProfile({
-                    uid: user.uid,
-                    preferences: {
-                        mode: 'manual',
-                        manualGenres: [],
-                        manualMoods: []
-                    }
-                });
-            } catch (error) {
-                console.error('Failed to save skip preferences:', error);
-            }
+        if (!user || operation.current) return;
+        try {
+            if (!profile?.preferences) await saveUserProfile({
+                uid: user.uid,
+                preferences: { mode: 'manual', manualGenres: [], manualMoods: [] },
+            });
+            router.replace('/(tabs)/discover');
+        } catch {
+            Alert.alert('Could not save setup', 'Please try again.');
         }
-        router.replace('/(tabs)/discover' as any);
     };
 
     if (step === 'profile') {
         return (
-            <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-                <ScrollView contentContainerStyle={styles.scrollContent}>
+            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.container, { backgroundColor: theme.colors.background }]}>
+                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
                     <Text style={[styles.title, { color: theme.colors.primary }]}>Setup Profile</Text>
                     <Text style={[styles.subtitle, { color: theme.colors.secondary }]}>
                         Choose a username and avatar
@@ -414,13 +294,13 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                         </Text>
                     </TouchableOpacity>
                 </ScrollView>
-            </View>
+            </KeyboardAvoidingView>
         );
     }
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <ScrollView contentContainerStyle={styles.scrollContent}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.container, { backgroundColor: theme.colors.background }]}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
                 <Text style={[styles.title, { color: theme.colors.primary }]}>Your Taste</Text>
                 <Text style={[styles.subtitle, { color: theme.colors.secondary }]}>
                     {"Help us recommend movies you'll love"}
@@ -533,16 +413,35 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                             value={tasteText}
                             onChangeText={(text) => {
                                 setTasteText(text);
+                                setModeration(undefined);
                                 setParsedConstraints(null);
                             }}
                             placeholder="e.g., 80s sci-fi with synthwave vibes, or sad romantic movies"
                             placeholderTextColor={theme.colors.secondary}
                             multiline
                             numberOfLines={4}
+                            maxLength={1600}
                         />
+                        {moderation !== undefined && (
+                            <View style={[styles.inputContainer, { backgroundColor: theme.colors.card, padding: 12, borderRadius: 12 }]}>
+                                <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.text }}>
+                                    Review your request before continuing.
+                                </Text>
+                                {!!moderation && (
+                                    <TouchableOpacity accessibilityRole="button" onPress={() => {
+                                        setTasteText(moderation);
+                                        setModeration(undefined);
+                                        setParsedConstraints(null);
+                                    }} style={{ paddingVertical: 12 }}>
+                                        <Text style={{ color: theme.colors.primary }}>Use suggested revision</Text>
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        )}
                     </>
                 )}
 
+                {!!tasteError && <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.error }}>{tasteError}</Text>}
                 <TouchableOpacity
                     style={[
                         styles.saveButton,
@@ -566,18 +465,18 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                 transparent
                 visible={generating}
                 animationType="fade"
+                onRequestClose={() => {}}
             >
                 <View style={styles.modalOverlay}>
                     <View style={[styles.modalContent, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-                        <Loader />
+                        <ActivityIndicator size="large" color={theme.colors.primary} />
                         <Text style={[styles.progressText, { color: theme.colors.text, marginTop: 16 }]}>
-                            {progress}%
+                            {stage}
                         </Text>
-                        <CinemaLoadingInsights insights={SETUP_INSIGHTS} />
                     </View>
                 </View>
             </Modal>
-        </View>
+        </KeyboardAvoidingView>
     );
 }
 
@@ -587,7 +486,6 @@ const styles = StyleSheet.create({
     },
     scrollContent: {
         padding: 24,
-        paddingTop: 60,
     },
     title: {
         fontSize: 32,

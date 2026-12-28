@@ -1,323 +1,164 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { memo, useCallback, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, FlatList, Pressable, RefreshControl, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { GlassSurface } from '../../../components/GlassSurface';
 import { ImageWithFallback } from '../../../components/ImageWithFallback';
 import { useApp } from '../../../contexts/AppContext';
 import { useProfile } from '../../../contexts/ProfileContext';
-import { useTheme } from '../../../contexts/ThemeContext';
-import { recommendationApi } from '../../../services/recommendationApi';
+import { Theme, useTheme } from '../../../contexts/ThemeContext';
+import { useAuth } from '../../../hooks/useAuth';
+import { onAppActive } from '../../../services/lifecycle';
+import { mediaKey } from '../../../services/mediaIdentity';
+import { loadRecommendations, readRecommendations, Recommendation, recommendationFingerprint } from '../../../services/recommendations';
 
-// Memoized Tile Component
-const MovieTile = memo(({ item, onPress, theme }: { item: any, onPress: (item: any) => void, theme: any }) => (
-  <TouchableOpacity
-    style={styles.tile}
-    onPress={() => onPress(item)}
-    activeOpacity={0.85}
-  >
-    <View style={[styles.imageContainer, { shadowColor: theme.colors.text }]}>
-      <ImageWithFallback
-        source={{ uri: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : '' }}
-        style={styles.tileImage}
-        type="poster"
-      />
-    </View>
-    <Text style={[styles.tileTitle, { color: theme.colors.text }]} numberOfLines={2}>{item.title || item.name}</Text>
-    {item.reason && (
-      <Text style={[styles.reasonText, { color: theme.colors.secondary }]} numberOfLines={2}>
-        {item.reason}
-      </Text>
-    )}
-  </TouchableOpacity>
-));
-MovieTile.displayName = 'MovieTile';
+const empty: Recommendation[] = [];
+const itemKey = (item: Recommendation) => mediaKey(item.media_type, item.id);
 
-export default function HomeScreen() {
-  const router = useRouter();
-  const { watchlist, recommendations, setRecommendations } = useApp();
+const PosterCard = memo(function PosterCard({ item, onPress, theme, width }: {
+    item: Recommendation; onPress: (item: Recommendation) => void; theme: Theme; width: number;
+}) {
+    return (
+        <Pressable accessibilityRole="button" accessibilityLabel={item.title}
+            onPress={() => onPress(item)}
+            style={({ pressed }) => [styles.tile, { width }, pressed && styles.pressed]}>
+            <ImageWithFallback
+                source={{ uri: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '' }}
+                style={styles.art}
+            />
+            <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={2}>{item.title}</Text>
+            <Text style={{ color: theme.colors.secondary }} numberOfLines={2}>
+                {item.reason || (item.media_type === 'tv' ? 'Series' : 'Film')}
+            </Text>
+        </Pressable>
+    );
+});
 
-  const { theme } = useTheme();
-  const { profile } = useProfile();
-  const [loading, setLoading] = useState(recommendations.length === 0);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export default function DiscoverScreen() {
+    const router = useRouter();
+    const { user } = useAuth();
+    const { watchlist } = useApp();
+    const { profile, loading: profileLoading } = useProfile();
+    const { theme } = useTheme();
+    const { width } = useWindowDimensions();
+    const columns = width >= 920 ? 5 : width >= 640 ? 4 : width >= 420 ? 3 : 2;
+    const tileWidth = Math.floor((width - 32 - (columns - 1) * 12) / columns);
+    const uid = user?.uid;
+    const latest = useRef(profile?.preferences);
+    useEffect(() => { latest.current = profile?.preferences; }, [profile?.preferences]);
+    const fingerprint = recommendationFingerprint(profile?.preferences);
+    const [view, setView] = useState<{ uid?: string; items: Recommendation[]; notice?: string }>({ items: empty });
+    const [loading, setLoading] = useState(false);
+    const generation = useRef(0);
+    const trigger = useRef<(refresh: boolean) => void>(() => {});
+    const visible = view.uid === uid ? view : { items: empty };
 
-  const loadRecommendations = useCallback(async (force = false) => {
-    try {
-      setError(null);
-      if (force) {
-        setRefreshing(true);
+    const ordered = useMemo(() => {
+        if (!watchlist.length) return visible.items;
+        const saved = new Set(watchlist.map(item => item.key));
+        const earlier: Recommendation[] = [];
+        const later: Recommendation[] = [];
+        for (const item of visible.items) {
+            (saved.has(itemKey(item)) && item.reason !== 'Title verified on TMDb' ? later : earlier).push(item);
+        }
+        return [...earlier, ...later];
+    }, [visible.items, watchlist]);
 
-        // Use local profile preferences if available (Reliable for Guest & synced users)
-        let modeToUse = profile?.preferences?.mode || 'ai';
-        let prefsToPass = undefined;
-
-        console.log('[Discover] Loading with profile prefs:', JSON.stringify(profile?.preferences, null, 2));
-
-        if (profile?.preferences) {
-          if (modeToUse === 'manual') {
-            prefsToPass = {
-              manualGenres: profile.preferences.manualGenres,
-              manualMoods: profile.preferences.manualMoods
-            };
-          } else {
-            prefsToPass = {
-              lastParsedConstraints: profile.preferences.lastParsedConstraints
-            };
-          }
-        } else {
-          // Fallback: Try to get from server via getRecommendations (Old logic)
-          try {
-            const current = await recommendationApi.getRecommendations();
-            if (current && current.mode) {
-              modeToUse = current.mode;
-              if (current.constraints) {
-                if (current.mode === 'manual') {
-                  prefsToPass = {
-                    manualGenres: current.constraints.genres?.map((g: any) => g.id),
-                    manualMoods: current.constraints.moods
-                  };
-                } else {
-                  prefsToPass = { lastParsedConstraints: current.constraints };
+    useFocusEffect(useCallback(() => {
+        if (!uid || profileLoading || fingerprint !== recommendationFingerprint(latest.current)) return;
+        const start = async (refresh: boolean) => {
+            const token = ++generation.current;
+            const current = () => generation.current === token;
+            setLoading(true);
+            try {
+                const cached = await readRecommendations(uid);
+                if (!current()) return;
+                if (cached?.items.length) setView({ uid, ...cached });
+                if (!latest.current && !cached) {
+                    setView({ uid, items: empty });
+                    return;
                 }
-              }
+                const next = await loadRecommendations(uid, latest.current, refresh);
+                if (current() && next) setView({ uid, ...next });
+            } catch {
+                if (current()) setView(previous => ({
+                    uid, items: previous.uid === uid ? previous.items : empty,
+                    notice: 'Recommendations are temporarily unavailable. Try again in a moment.',
+                }));
+            } finally {
+                if (current()) setLoading(false);
             }
-          } catch (e) {
-            console.log("Fallback fetch failed", e);
-          }
-        }
+        };
+        trigger.current = refresh => { void start(refresh); };
+        if (AppState.currentState !== 'background') void start(false);
+        const removeLifecycle = onAppActive(() => { void start(false); });
+        return () => {
+            generation.current += 1;
+            trigger.current = () => {};
+            removeLifecycle();
+        };
+    }, [uid, fingerprint, profileLoading]));
 
-        const newRecs = await recommendationApi.recommend(modeToUse as any, true, prefsToPass);
-        console.log('[Discover] Received recommendations:', newRecs ? `Count: ${newRecs.items?.length}` : 'null');
-        if (newRecs && newRecs.items) {
-          setRecommendations(newRecs.items);
-        } else {
-          console.warn('[Discover] No items in response:', newRecs);
-          setRecommendations([]);
-        }
-      } else {
-        setLoading(true);
+    const open = useCallback((item: Recommendation) => {
+        router.push({ pathname: '/movie/[id]', params: { id: String(item.id), type: item.media_type } });
+    }, [router]);
+    const render = useCallback(({ item }: { item: Recommendation }) => (
+        <PosterCard item={item} onPress={open} theme={theme} width={tileWidth} />
+    ), [open, theme, tileWidth]);
+    const updateTaste = () => router.push({ pathname: '/profile-setup', params: { initialStep: 'taste' } });
+    const refresh = () => trigger.current(true);
 
-        // Initial load: Prefer POST if we have local prefs (ensures Guest works)
-        if (profile?.preferences) {
-          const mode = profile.preferences.mode || 'ai';
-          let prefs = undefined;
-          console.log('[Discover] Initial load with prefs:', mode);
-
-          if (mode === 'manual') {
-            prefs = {
-              manualGenres: profile.preferences.manualGenres || [],
-              manualMoods: profile.preferences.manualMoods || []
-            };
-          } else {
-            prefs = { lastParsedConstraints: profile.preferences.lastParsedConstraints };
-          }
-          // We use POST here to ensure we get results based on current local prefs
-          const newRecs = await recommendationApi.recommend(mode, false, prefs);
-          console.log('[Discover] Initial load received:', newRecs ? `Count: ${newRecs.items?.length}` : 'null');
-          if (newRecs && newRecs.items && newRecs.items.length > 0) {
-            setRecommendations(newRecs.items);
-          } else {
-            console.warn('[Discover] Initial load returned empty items.');
-            setError('No movies matched your criteria. We are trying to find alternatives...');
-            // In reality, server now handles fallbacks, so this shouldn't happen often.
-            setRecommendations([]);
-          }
-        } else {
-          // Fallback to GET
-          const data = await recommendationApi.getRecommendations();
-          console.log('[Discover] Fallback GET received:', data ? `Count: ${data.items?.length}` : 'null');
-          if (data && data.items && data.items.length > 0) {
-            setRecommendations(data.items);
-          } else {
-            setRecommendations([]);
-            // Don't set error here, just show empty or let the user try again
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Load recs error details:', err);
-      // Check for network error specifically if possible
-      // @ts-ignore
-      if (err.message === 'Network Error' || err.code === 'ECONNABORTED' || err.message?.includes('Network request failed')) {
-        setError('Network error: Unable to connect to server. Check your internet.');
-      } else {
-        setError('No recommendations found at the moment.');
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [profile]);
-
-  useFocusEffect(
-    useCallback(() => {
-      console.log('[Discover] Focus Effect Triggered, current count:', recommendations.length);
-      if (recommendations.length === 0) {
-        loadRecommendations();
-      }
-
-      return () => {
-        // cleanup
-      };
-    }, [loadRecommendations, recommendations])
-  );
-
-  // Automatically reload recommendations when the profile gets loaded or updated
-  React.useEffect(() => {
-    if (profile && recommendations.length === 0) {
-      console.log('[Discover] Profile loaded/updated, reloading recommendations');
-      loadRecommendations();
-    }
-  }, [profile, loadRecommendations, recommendations]);
-
-  const openFromHome = useCallback((item: any) => {
-    router.push({
-      pathname: `/movie/${item.id}`,
-      params: { type: item.media_type || 'movie' }
-    } as any);
-  }, [router]);
-
-  const renderTile = useCallback(({ item }: { item: any }) => (
-    <MovieTile item={item} onPress={openFromHome} theme={theme} />
-  ), [openFromHome, theme]);
-
-  const keyExtractor = useCallback((item: any) => `${item.id}`, []);
-
-  return (
-    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <ScrollView
-        contentContainerStyle={{ paddingBottom: 24 }}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => loadRecommendations(true)} tintColor={theme.colors.primary} />
-        }
-      >
-
-        <View style={styles.header}>
-          <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Recommended for You</Text>
-          <TouchableOpacity onPress={() => loadRecommendations(true)} style={styles.refreshButton}>
-            <Ionicons name="refresh" size={20} color={theme.colors.primary} />
-          </TouchableOpacity>
-        </View>
-
-        {loading ? (
-          <ActivityIndicator color={theme.colors.primary} size="large" style={{ marginTop: 50 }} />
-        ) : error ? (
-          <View style={styles.center}>
-            <Text style={{ color: theme.colors.error, marginBottom: 16 }}>{error}</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: '/profile-setup', params: { initialStep: 'taste' } } as any)} style={[styles.button, { backgroundColor: theme.colors.primary }]}>
-              <Text style={{ color: '#fff' }}>Update Taste</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.grid}>
-            {recommendations.map(item => (
-              <View key={item.id} style={{ marginBottom: 24 }}>
-                <MovieTile item={item} onPress={openFromHome} theme={theme} />
-              </View>
-            ))}
-          </View>
-        )}
-
-        <View style={[styles.stats, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-          <View style={styles.statItem}>
-            <Text style={[styles.statNumber, { color: theme.colors.primary }]}>{watchlist.length}</Text>
-            <Text style={[styles.statLabel, { color: theme.colors.secondary }]}>Movies in Watchlist</Text>
-          </View>
-        </View>
-      </ScrollView>
-    </View>
-  );
+    return (
+        <FlatList
+            key={columns}
+            numColumns={columns}
+            data={ordered}
+            renderItem={render}
+            keyExtractor={itemKey}
+            initialNumToRender={columns * 3}
+            windowSize={5}
+            columnWrapperStyle={styles.row}
+            contentContainerStyle={styles.content}
+            style={{ backgroundColor: theme.colors.background }}
+            refreshControl={<RefreshControl refreshing={loading && visible.items.length > 0} onRefresh={refresh} tintColor={theme.colors.primary} />}
+            ListHeaderComponent={
+                <GlassSurface style={styles.header}>
+                    <View style={styles.headerText}>
+                        <Text style={[styles.heading, { color: theme.colors.text }]}>Your next watch</Text>
+                        <Pressable onPress={updateTaste} accessibilityRole="button" hitSlop={8}>
+                            <Text style={{ color: theme.colors.primary }}>Tune your recommendations</Text>
+                        </Pressable>
+                    </View>
+                    <Pressable accessibilityRole="button" accessibilityLabel="Refresh recommendations"
+                        onPress={refresh} disabled={loading} style={styles.icon}>
+                        <Ionicons name="refresh" size={22} color={theme.colors.primary} />
+                    </Pressable>
+                    {visible.notice && <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: theme.colors.text }]}>{visible.notice}</Text>}
+                </GlassSurface>
+            }
+            ListEmptyComponent={
+                <View style={styles.empty}>
+                    {loading || profileLoading ? <ActivityIndicator color={theme.colors.primary} /> :
+                        <Text style={{ color: theme.colors.secondary }}>
+                            {profile?.preferences ? 'No titles to show.' : 'Set your taste to start discovering films and series.'}
+                        </Text>}
+                </View>
+            }
+        />
+    );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 32,
-    paddingRight: 20,
-  },
-  sectionTitle: {
-    fontSize: 24,
-    fontWeight: '700',
-    marginBottom: 16,
-    paddingLeft: 20,
-    fontFamily: 'System',
-    letterSpacing: 0.5,
-  },
-  refreshButton: {
-    padding: 8,
-  },
-  tile: {
-    width: 160,
-    alignItems: 'center',
-  },
-  imageContainer: {
-    width: 160,
-    height: 240,
-    borderRadius: 16,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 6,
-    marginBottom: 12,
-  },
-  tileImage: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 16,
-  },
-  tileTitle: {
-    marginTop: 4,
-    fontSize: 16,
-    textAlign: 'center',
-    fontWeight: '600',
-    fontFamily: 'System',
-    paddingHorizontal: 4,
-  },
-  reasonText: {
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 4,
-    paddingHorizontal: 4,
-    fontStyle: 'italic'
-  },
-  stats: {
-    margin: 20,
-    padding: 24,
-    alignItems: 'center',
-    borderRadius: 24,
-    borderWidth: 1,
-    marginTop: 40,
-  },
-  statItem: { alignItems: 'center' },
-  statNumber: {
-    fontSize: 48,
-    fontWeight: '800',
-    fontFamily: 'System',
-    marginBottom: 4,
-  },
-  statLabel: {
-    fontSize: 16,
-    fontFamily: 'System',
-    fontWeight: '600',
-  },
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-evenly',
-    paddingHorizontal: 10,
-  },
-  center: {
-    alignItems: 'center',
-    marginTop: 50,
-  },
-  button: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 8,
-  }
+    content: { padding: 16, paddingBottom: 28 },
+    row: { gap: 12 },
+    header: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', rowGap: 12, padding: 18, marginBottom: 20 },
+    headerText: { flexGrow: 1, flexBasis: 170, gap: 6 },
+    heading: { fontSize: 29, fontWeight: '800', letterSpacing: -1 },
+    icon: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+    notice: { width: '100%', lineHeight: 20 },
+    tile: { marginBottom: 20 },
+    pressed: { opacity: 0.76 },
+    art: { width: '100%', aspectRatio: 2 / 3, borderRadius: 15 },
+    title: { fontSize: 15, fontWeight: '700', marginTop: 8, marginBottom: 3 },
+    empty: { padding: 24, alignItems: 'center' },
 });

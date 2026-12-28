@@ -2,7 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect } from 'react';
 import {
-    Dimensions,
+    Alert,
+    BackHandler,
+    useWindowDimensions,
     Image,
     Pressable,
     StyleSheet,
@@ -10,19 +12,20 @@ import {
     TouchableOpacity,
     View
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+    runOnJS,
     useAnimatedStyle,
     useSharedValue,
     withTiming
 } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GlassSurface } from './GlassSurface';
 import { useDrawer } from '../contexts/DrawerContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
-import { useWatchlist } from '../hooks/useWatchlist';
-
-const { width } = Dimensions.get('window');
-const DRAWER_WIDTH = Math.min(width * 0.8, 300); // Max width 300
+import { useApp } from '../contexts/AppContext';
 
 // Avatar assets mapping
 const AVATARS: Record<string, any> = {
@@ -34,30 +37,39 @@ const AVATARS: Record<string, any> = {
 
 export const Drawer = () => {
     const { isOpen, closeDrawer } = useDrawer();
-    const { theme } = useTheme();
+    const { theme, reducedMotion } = useTheme();
+    const insets = useSafeAreaInsets();
+    const width = Math.min(useWindowDimensions().width * 0.86, 326);
     const router = useRouter();
     const { user, signOut } = useAuth();
     const { profile } = useUserProfile(user?.uid);
-    const { watchlist } = useWatchlist(user?.uid);
+    const { watchlist } = useApp();
 
-    const translateX = useSharedValue(-DRAWER_WIDTH);
+    const translateX = useSharedValue(-width);
     const backdropOpacity = useSharedValue(0);
     const zIndex = useSharedValue(-1);
+    const opened = useSharedValue(false);
 
     useEffect(() => {
+        opened.value = isOpen;
         if (isOpen) {
             zIndex.value = 1000;
-            translateX.value = withTiming(0, { duration: 300 });
-            backdropOpacity.value = withTiming(0.5);
+            translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 220 });
+            backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 200 });
         } else {
-            translateX.value = withTiming(-DRAWER_WIDTH, { duration: 300 }, (finished) => {
+            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 220 }, (finished) => {
                 if (finished) {
                     zIndex.value = -1;
                 }
             });
-            backdropOpacity.value = withTiming(0);
+            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 200 });
         }
-    }, [isOpen]);
+    }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened]);
+    useEffect(() => {
+        if (!isOpen) return;
+        const back = BackHandler.addEventListener('hardwareBackPress', () => { closeDrawer(); return true; });
+        return () => back.remove();
+    }, [isOpen, closeDrawer]);
 
     const drawerStyle = useAnimatedStyle(() => ({
         transform: [{ translateX: translateX.value }],
@@ -71,37 +83,63 @@ export const Drawer = () => {
 
     const handleNavigation = (route: string) => {
         closeDrawer();
-        // Small delay to allow drawer to start closing
-        setTimeout(() => {
-            router.push(route as any);
-        }, 100);
+        router.push(route as any);
     };
 
     const handleSignOut = async () => {
         closeDrawer();
-        await signOut();
-        router.replace('/auth' as any);
+        try {
+            await signOut();
+            router.replace('/auth');
+        } catch {
+            Alert.alert('Could not sign out', 'Please try again.');
+        }
     };
+
+    const swipeClose = Gesture.Pan()
+        .enabled(isOpen)
+        .activeOffsetX(-14)
+        .failOffsetY([-16, 16])
+        .onUpdate(event => {
+            translateX.value = Math.max(-width, Math.min(0, event.translationX));
+            backdropOpacity.value = Math.max(0, 0.52 * (1 + translateX.value / width));
+        })
+        .onEnd(event => {
+            if (event.translationX < -width * 0.28 || event.velocityX < -550) {
+                runOnJS(closeDrawer)();
+            } else {
+                translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
+                backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 180 });
+            }
+        })
+        .onFinalize((_event, success) => {
+            if (success || !opened.value) return;
+            translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
+            backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 180 });
+        });
 
     const avatarSource = profile?.avatarId ? AVATARS[String(profile.avatarId)] : null;
 
-    // if (!isOpen && zIndex.value === -1) return null; // Removed to fix Reanimated warning
 
     return (
         <>
-            <Animated.View style={[styles.backdrop, backdropStyle]}>
+            <Animated.View pointerEvents={isOpen ? 'auto' : 'none'} importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'} style={[styles.backdrop, backdropStyle]}>
                 <Pressable style={StyleSheet.absoluteFill} onPress={closeDrawer} />
             </Animated.View>
 
+            <GestureDetector gesture={swipeClose}>
             <Animated.View
+                pointerEvents={isOpen ? 'auto' : 'none'}
+                accessibilityViewIsModal={isOpen}
+                importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
                 style={[
                     styles.drawer,
                     drawerStyle,
-                    { backgroundColor: theme.colors.card, borderRightColor: theme.colors.border },
+                    { width, borderRightColor: theme.colors.border },
                 ]}
             >
-                {/* Header Section */}
-                <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+                <GlassSurface style={styles.surface}>
+                <View style={[styles.header, { borderBottomColor: theme.colors.border, paddingTop: insets.top + 14 }]}>
                     <View style={styles.userInfo}>
                         {user ? (
                             <>
@@ -178,6 +216,7 @@ export const Drawer = () => {
                                 { backgroundColor: pressed ? theme.colors.border : 'transparent' },
                             ]}
                             onPress={() => handleNavigation('/settings')}
+                            accessibilityRole="button" accessibilityLabel="Open settings"
                         >
                             <Ionicons name="settings-outline" size={24} color={theme.colors.text} />
                             <Text style={[styles.menuText, { color: theme.colors.text }]}>Settings</Text>
@@ -197,7 +236,7 @@ export const Drawer = () => {
                 </View>
 
                 {/* Footer Section */}
-                <View style={[styles.footer, { borderTopColor: theme.colors.border }]}>
+                <View style={[styles.footer, { borderTopColor: theme.colors.border, marginBottom: insets.bottom }]}>
                     {user ? (
                         <Pressable
                             style={({ pressed }) => [
@@ -220,7 +259,9 @@ export const Drawer = () => {
                     )}
                     <Text style={[styles.versionText, { color: theme.colors.secondary }]}>v1.0.0</Text>
                 </View>
+                </GlassSurface>
             </Animated.View>
+            </GestureDetector>
         </>
     );
 };
@@ -235,7 +276,6 @@ const styles = StyleSheet.create({
         top: 0,
         left: 0,
         bottom: 0,
-        width: DRAWER_WIDTH,
         borderRightWidth: 1,
         shadowColor: '#000',
         shadowOffset: { width: 2, height: 0 },
@@ -244,12 +284,12 @@ const styles = StyleSheet.create({
         elevation: 5,
         paddingTop: 0, // Remove padding top as we handle it in header
     },
+    surface: { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0 },
     header: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
         padding: 20,
-        paddingTop: 50, // Add padding for status bar
         borderBottomWidth: 1,
     },
     userInfo: {

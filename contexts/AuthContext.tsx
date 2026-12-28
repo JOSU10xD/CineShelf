@@ -1,5 +1,6 @@
 import { makeRedirectUri } from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
+import { Platform } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import {
     signOut as firebaseSignOut,
@@ -8,15 +9,21 @@ import {
     signInWithCredential,
     User
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db } from '../services/firebase';
+import { auth } from '../services/firebase';
+import { cancelRecommendations } from '../services/recommendations';
 
 WebBrowser.maybeCompleteAuthSession();
 
+const googleIosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+const googleIosRedirect = googleIosClientId?.endsWith('.apps.googleusercontent.com')
+    ? 'com.googleusercontent.apps.' + googleIosClientId.split('.')[0] + ':/oauthredirect'
+    : undefined;
+
 interface AuthContextType {
     user: User | null;
+    guestUid?: string;
     loading: boolean;
     signInWithGoogle: () => Promise<void>;
     signInAsGuest: () => Promise<void>;
@@ -30,110 +37,85 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [guestUser, setGuestUser] = useState<User | null>(null);
     const [authLoaded, setAuthLoaded] = useState(false);
     const [guestLoaded, setGuestLoaded] = useState(false);
+    const [guestActive, setGuestActive] = useState(false);
 
-    const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
+    const [request, , promptAsync] = Google.useIdTokenAuthRequest({
         clientId: '683253241088-cjr7ahqm70ltt8hgrn1hmjb3iedeohpf.apps.googleusercontent.com',
-        iosClientId: '683253241088-cjr7ahqm70ltt8hgrn1hmjb3iedeohpf.apps.googleusercontent.com',
+        iosClientId: googleIosClientId || '683253241088-cjr7ahqm70ltt8hgrn1hmjb3iedeohpf.apps.googleusercontent.com',
         androidClientId: '683253241088-i51hgd7rtdnnk0irib8vqno7bs5pdj2v.apps.googleusercontent.com',
         redirectUri: makeRedirectUri({
-            scheme: 'cineshelf'
+            scheme: 'cineshelf',
+            native: Platform.OS === 'ios' ? googleIosRedirect : undefined,
         }),
     });
 
     useEffect(() => {
         const loadGuest = async () => {
             try {
-                const storedGuest = await AsyncStorage.getItem('guest_user');
+                const [[, storedGuest], [, guestDisabled]] = await AsyncStorage.multiGet(['guest_user', 'guest_session_disabled']);
                 if (storedGuest) {
                     setGuestUser(JSON.parse(storedGuest));
+                    setGuestActive(guestDisabled !== 'true');
                 }
-            } catch (e) {
-                console.error("Error loading guest session", e);
+            } catch {
+                setGuestActive(false);
             } finally {
                 setGuestLoaded(true);
             }
         };
         loadGuest();
 
-        const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-            try {
-                if (currentUser) {
-                    // Check if user doc exists, if not create it
-                    const userRef = doc(db, 'users', currentUser.uid);
-                    const userSnap = await getDoc(userRef);
-
-                    if (!userSnap.exists()) {
-                        await setDoc(userRef, {
-                            uid: currentUser.uid,
-                            email: currentUser.email,
-                            username: currentUser.displayName || 'User',
-                            avatarId: 1, // Default avatar
-                            createdAt: serverTimestamp(),
-                            updatedAt: serverTimestamp(),
-                        });
-                    }
-
-                    // If firebase user exists, clear guest user
-                    setGuestUser(null);
-                    await AsyncStorage.removeItem('guest_user');
-                }
-                setUser(currentUser);
-            } catch (error) {
-                console.error("Auth state change processing error:", error);
-            } finally {
-                setAuthLoaded(true);
-            }
+        const unsubscribe = onAuthStateChanged(auth, currentUser => {
+            setUser(currentUser);
+            setAuthLoaded(true);
         });
         return unsubscribe;
     }, []);
 
-    useEffect(() => {
-        if (response?.type === 'success') {
-            const { id_token } = response.params;
-            const credential = GoogleAuthProvider.credential(id_token);
-            signInWithCredential(auth, credential);
-        }
-    }, [response]);
-
     const signInWithGoogle = async () => {
-        try {
-            await promptAsync();
-        } catch (error) {
-            console.error("Error signing in with Google", error);
+        if (!request) throw new Error('Google sign-in is loading');
+        const result = await promptAsync();
+        if (result.type === 'success') {
+            await signInWithCredential(auth, GoogleAuthProvider.credential(result.params.id_token));
+        } else if (result.type === 'error') {
+            throw new Error('Google sign-in failed');
         }
     };
 
     const signInAsGuest = async () => {
-        const guestId = `guest_${Date.now()}`;
-        const guest: any = {
-            uid: guestId,
+        if (auth.currentUser) throw new Error('Sign out first');
+        const guest = guestUser ?? ({
+            uid: `guest_${Date.now()}`,
             email: null,
             isAnonymous: true,
             displayName: 'Guest',
             photoURL: null,
-        };
-        try {
-            await AsyncStorage.setItem('guest_user', JSON.stringify(guest));
-            setGuestUser(guest);
-        } catch (error) {
-            console.error("Error saving guest user to storage", error);
-        }
+        } as User);
+        await AsyncStorage.multiSet([
+            ['guest_user', JSON.stringify({ uid: guest.uid, email: null, isAnonymous: true, displayName: 'Guest', photoURL: null })],
+            ['guest_session_disabled', 'false'],
+        ]);
+        setGuestUser(guest);
+        setGuestActive(true);
     };
 
     const signOut = async () => {
-        try {
-            await firebaseSignOut(auth);
-            setGuestUser(null);
-            await AsyncStorage.removeItem('guest_user');
-        } catch (error) {
-            console.error("Error signing out", error);
-        }
+        await AsyncStorage.setItem('guest_session_disabled', 'true');
+        setGuestActive(false);
+        if (auth.currentUser) await firebaseSignOut(auth);
     };
+
+    const effectiveUser = user ?? (guestActive ? guestUser : null);
+    useEffect(() => {
+        const uid = effectiveUser?.uid;
+        return () => { if (uid) cancelRecommendations(uid); };
+    }, [effectiveUser?.uid]);
 
     const loading = !authLoaded || !guestLoaded;
 
     const value = {
-        user: user || guestUser,
+        user: loading ? null : effectiveUser,
+        guestUid: guestUser?.uid,
         loading,
         signInWithGoogle,
         signInAsGuest,

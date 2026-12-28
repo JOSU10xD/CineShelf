@@ -1,706 +1,175 @@
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Dimensions,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import {
-  Gesture,
-  GestureDetector,
-  GestureHandlerRootView,
-} from 'react-native-gesture-handler';
-import Animated, {
-  runOnJS,
-  scrollTo,
-  SharedValue,
-  useAnimatedRef,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useDerivedValue,
-  useFrameCallback,
-  useSharedValue,
-  withSpring,
-  withTiming,
-  useAnimatedReaction,
-} from 'react-native-reanimated';
-
+import React, { useCallback, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import DraggableFlatList, { RenderItemParams } from 'react-native-draggable-flatlist';
+import { GlassSurface } from '../../../components/GlassSurface';
 import { ImageWithFallback } from '../../../components/ImageWithFallback';
 import { useApp } from '../../../contexts/AppContext';
 import { useTheme } from '../../../contexts/ThemeContext';
-
 import { WatchlistItem } from '../../../hooks/useWatchlist';
 
-// --- Constants & Types ---
-
-const CARD_HEIGHT = 130;
-const MARGIN_BOTTOM = 12;
-const ITEM_HEIGHT = CARD_HEIGHT + MARGIN_BOTTOM;
-
-// Auto-scroll configuration
-const AUTO_SCROLL_ZONE = 150; // Distance from top/bottom edge to trigger auto-scroll
-const AUTO_SCROLL_SPEED = 3; // Pixels per frame (moderate speed)
-const LONG_PRESS_DELAY = 200;
-const SPRING_CONFIG = { damping: 20, stiffness: 150 };
-
-// Helper to generate a stable ID
-const getItemId = (item: WatchlistItem) => `${item.movieId}-${item.addedAt}`;
-
-// --- Components ---
+const itemKey = (item: WatchlistItem) => item.key;
 
 export default function WatchlistScreen() {
-  const { watchlist, removeFromWatchlist, reorderWatchlist } = useApp();
-  const { theme } = useTheme();
-  const router = useRouter();
-  const [dragMode, setDragMode] = useState(false);
+    const { watchlist, status, removeEntry, reorderWatchlist } = useApp();
+    const { theme, reducedMotion } = useTheme();
+    const router = useRouter();
+    const [reordering, setReordering] = useState(false);
+    const [dragItems, setDragItems] = useState<WatchlistItem[]>();
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+    const busy = useRef(false);
+    const removing = useRef(new Set<string>());
 
-  // Provide safe fallbacks for optional theme color keys (TS types may not include warning/error)
-  const themeColorsAny = (theme.colors as any) ?? {};
-  const WARNING_COLOR = themeColorsAny.warning ?? '#FFD700';
-  const ERROR_COLOR = themeColorsAny.error ?? '#FF6B6B';
-
-  // Local copy for optimistic updates
-  const [localItems, setLocalItems] = useState<WatchlistItem[]>(watchlist);
-
-  useEffect(() => {
-    setLocalItems(watchlist);
-  }, [watchlist]);
-
-  // Pre-calculate initial positions to prevent layout jumps/flashes on first render
-  const initialPositions = React.useMemo(() => {
-    const pos: Record<string, number> = {};
-    watchlist.forEach((item, index) => {
-      pos[getItemId(item)] = index;
-    });
-    return pos;
-  }, [watchlist]);
-
-  // Shared values
-  const scrollY = useSharedValue(0);
-  const scrollViewRef = useAnimatedRef<Animated.ScrollView>();
-  const positions = useSharedValue<Record<string, number>>(initialPositions);
-  const containerHeight = useSharedValue(Dimensions.get('window').height);
-  const contentHeight = useSharedValue(watchlist.length * ITEM_HEIGHT);
-  const isDragging = useSharedValue(false);
-  const shouldAutoScroll = useSharedValue(false);
-  const autoScrollDirection = useSharedValue(0); // -1 for up, 1 for down, 0 for none
-  const activeDropIndex = useSharedValue(-1);
-
-  // Initialize positions
-  useEffect(() => {
-    const newPositions: Record<string, number> = {};
-    localItems.forEach((item, index) => {
-      newPositions[getItemId(item)] = index;
-    });
-    positions.value = newPositions;
-    contentHeight.value = localItems.length * ITEM_HEIGHT;
-  }, [localItems, positions, contentHeight]);
-
-  // Auto-scroll loop - this scrolls the list
-  useFrameCallback(() => {
-    if (shouldAutoScroll.value && isDragging.value && autoScrollDirection.value !== 0) {
-      const targetScroll = scrollY.value + (autoScrollDirection.value * AUTO_SCROLL_SPEED);
-      const maxScroll = Math.max(0, contentHeight.value - containerHeight.value);
-      const clampedScroll = Math.max(0, Math.min(maxScroll, targetScroll));
-
-      if (Math.abs(scrollY.value - clampedScroll) > 0.1) {
-        scrollTo(scrollViewRef, 0, clampedScroll, false);
-      } else {
-        // Reached the end, stop auto-scrolling
-        shouldAutoScroll.value = false;
-        autoScrollDirection.value = 0;
-      }
-    }
-  });
-
-  const handleRemove = useCallback(
-    (id: number, mediaType: string) => {
-      removeFromWatchlist(id, mediaType);
-    },
-    [removeFromWatchlist]
-  );
-
-  const handleMoviePress = useCallback(
-    (movie: WatchlistItem) => {
-      if (isDragging.value) return;
-      router.push({
-        pathname: `/movie/${movie.movieId}`,
-        params: { type: movie.media_type || 'movie' },
-      } as any);
-    },
-    [router, isDragging]
-  );
-
-  const handleReorderComplete = useCallback((finalPositions: Record<string, number>) => {
-    const newOrder = [...localItems].sort((a, b) => {
-      const indexA = finalPositions[getItemId(a)];
-      const indexB = finalPositions[getItemId(b)];
-      return indexA - indexB;
-    });
-    setLocalItems(newOrder);
-    reorderWatchlist(newOrder);
-  }, [localItems, reorderWatchlist]);
-
-  const triggerHapticStart = useCallback(() => {
-    try {
-      if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch (e) {
-      // Ignore haptic errors
-    }
-  }, []);
-
-  const triggerHapticMove = useCallback(() => {
-    try {
-      if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    } catch (e) {
-      // Ignore haptic errors
-    }
-  }, []);
-
-  const triggerHapticEnd = useCallback(() => {
-    try {
-      if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch (e) {
-      // Ignore haptic errors
-    }
-  }, []);
-
-  const scrollHandler = useAnimatedScrollHandler((event) => {
-    scrollY.value = event.contentOffset.y;
-    containerHeight.value = event.layoutMeasurement.height;
-  });
-
-  // Placeholder style
-  const placeholderStyle = useAnimatedStyle(() => {
-    return {
-      position: 'absolute',
-      top: withSpring(activeDropIndex.value * ITEM_HEIGHT, SPRING_CONFIG),
-      left: 16,
-      right: 16,
-      height: CARD_HEIGHT,
-      backgroundColor: theme.colors.primary + '10', // 10% opacity via 8-digit hex
-      borderColor: theme.colors.primary + '30', // 30% opacity
-      borderWidth: 1,
-      borderRadius: 16,
-      borderStyle: 'dashed',
-      opacity: activeDropIndex.value >= 0 ? withTiming(1) : withTiming(0),
-      zIndex: -1,
-    };
-  });
-
-  if (!watchlist || watchlist.length === 0) {
-    return (
-      <GestureHandlerRootView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <View style={styles.emptyContainer}>
-          <Ionicons name="bookmark-outline" size={80} color={theme.colors.border} />
-          <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>Your Watchlist is Empty</Text>
-          <Text style={[styles.emptyText, { color: theme.colors.secondary }]}>
-            Search for movies and TV shows to add them to your watchlist
-          </Text>
-        </View>
-      </GestureHandlerRootView>
-    );
-  }
-
-  return (
-    <GestureHandlerRootView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <View style={[styles.header, { backgroundColor: theme.colors.background, borderBottomColor: theme.colors.border }]}>
-        <View style={styles.headerLeft}>
-          <Text style={[styles.title, { color: theme.colors.text }]}>My Watchlist</Text>
-          <Text style={[styles.subtitle, { color: theme.colors.primary }]}>
-            {watchlist.length} {watchlist.length === 1 ? 'item' : 'items'}
-            {dragMode && ' • Drag to reorder'}
-          </Text>
-        </View>
-
-        <TouchableOpacity
-          style={[
-            styles.dragModeButton,
-            {
-              backgroundColor: dragMode ? theme.colors.primary : (theme.dark ? 'rgba(0,0,0,0)' : theme.colors.card),
-              borderColor: theme.colors.primary
-            }
-          ]}
-          onPress={() => setDragMode(!dragMode)}
-        >
-          <Ionicons
-            name={dragMode ? 'checkmark' : 'move'}
-            size={20}
-            color={dragMode ? theme.colors.background : theme.colors.primary}
-          />
-          <Text style={[styles.dragModeText, { color: dragMode ? theme.colors.background : theme.colors.primary }]}>
-            {dragMode ? 'Done' : 'Reorder'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <Animated.ScrollView
-        ref={scrollViewRef}
-        onScroll={scrollHandler}
-        scrollEventThrottle={16}
-        onLayout={(event) => {
-          containerHeight.value = event.nativeEvent.layout.height;
-        }}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { height: Math.max(localItems.length * ITEM_HEIGHT + 120, Dimensions.get('window').height) }
-        ]}
-        showsVerticalScrollIndicator={false}
-        scrollEnabled={!isDragging.value}
-      >
-        {/* Visual Placeholder */}
-        <Animated.View style={placeholderStyle} />
-
-        {localItems.map((item) => (
-          <SortableItem
-            key={getItemId(item)}
-            item={item}
-            positions={positions}
-            scrollY={scrollY}
-            containerHeight={containerHeight}
-            itemsCount={localItems.length}
-            dragMode={dragMode}
-            onPress={handleMoviePress}
-            onRemove={handleRemove}
-            onReorderComplete={handleReorderComplete}
-            globalIsDragging={isDragging}
-            shouldAutoScroll={shouldAutoScroll}
-            autoScrollDirection={autoScrollDirection}
-            activeDropIndex={activeDropIndex}
-            onHapticStart={triggerHapticStart}
-            onHapticMove={triggerHapticMove}
-            onHapticEnd={triggerHapticEnd}
-          // pass down fallback colors in case child uses them (keeps behavior identical)
-          />
-        ))}
-      </Animated.ScrollView>
-    </GestureHandlerRootView>
-  );
-}
-
-// --- Sortable Item Component ---
-
-interface SortableItemProps {
-  item: WatchlistItem;
-  positions: SharedValue<Record<string, number>>;
-  scrollY: SharedValue<number>;
-  containerHeight: SharedValue<number>;
-  itemsCount: number;
-  dragMode: boolean;
-  onPress: (item: WatchlistItem) => void;
-  onRemove: (id: number, mediaType: string) => void;
-  onReorderComplete: (positions: Record<string, number>) => void;
-  globalIsDragging: SharedValue<boolean>;
-  shouldAutoScroll: SharedValue<boolean>;
-  autoScrollDirection: SharedValue<number>;
-  activeDropIndex: SharedValue<number>;
-  onHapticStart: () => void;
-  onHapticMove: () => void;
-  onHapticEnd: () => void;
-}
-
-function SortableItem({
-  item,
-  positions,
-  scrollY,
-  containerHeight,
-  itemsCount,
-  dragMode,
-  onPress,
-  onRemove,
-  onReorderComplete,
-  globalIsDragging,
-  shouldAutoScroll,
-  autoScrollDirection,
-  activeDropIndex,
-  onHapticStart,
-  onHapticMove,
-  onHapticEnd,
-}: SortableItemProps) {
-  const { theme } = useTheme();
-  const themeColorsAny = (theme.colors as any) ?? {};
-  const WARNING_COLOR = themeColorsAny.warning ?? '#FFD700';
-  const ERROR_COLOR = themeColorsAny.error ?? '#FF6B6B';
-
-  const id = getItemId(item);
-  const isDragging = useSharedValue(false);
-  const zIndex = useSharedValue(0);
-  const scale = useSharedValue(1);
-
-  const dragTranslationY = useSharedValue(0);
-  const startTop = useSharedValue(0);
-  const lastSwapIndex = useSharedValue(-1);
-  const initialScrollY = useSharedValue(0);
-
-  // Derived top position
-  const top = useDerivedValue(() => {
-    if (isDragging.value) {
-      // During drag, position = initial position + manual drag + scroll difference
-      return startTop.value + dragTranslationY.value + (scrollY.value - initialScrollY.value);
-    }
-    const index = positions.value[id];
-    if (typeof index !== 'number') return 0;
-    return withSpring(index * ITEM_HEIGHT, SPRING_CONFIG);
-  }, [positions, id]);
-
-  // React to changes in the absolute position (both drag translation and scroll movement)
-  useAnimatedReaction(
-    () => {
-      if (!isDragging.value) return null;
-      return {
-        currentAbsoluteY: startTop.value + dragTranslationY.value + (scrollY.value - initialScrollY.value),
-        scrollY: scrollY.value
-      };
-    },
-    (data) => {
-      if (data === null) return;
-      const { currentAbsoluteY, scrollY: currentScrollY } = data;
-
-      const centerOffset = currentAbsoluteY + CARD_HEIGHT / 2;
-      const newIndex = Math.floor(centerOffset / ITEM_HEIGHT);
-      const clampedIndex = Math.max(0, Math.min(itemsCount - 1, newIndex));
-
-      // Update visual placeholder
-      activeDropIndex.value = clampedIndex;
-
-      const oldIndex = positions.value[id];
-
-      if (clampedIndex !== oldIndex) {
-        const newPositions = { ...positions.value };
-
-        for (const key in newPositions) {
-          const currentIndex = newPositions[key];
-
-          if (key === id) {
-            newPositions[key] = clampedIndex;
-            continue;
-          }
-
-          if (oldIndex < clampedIndex) {
-            if (currentIndex > oldIndex && currentIndex <= clampedIndex) {
-              newPositions[key] = currentIndex - 1;
-            }
-          } else {
-            if (currentIndex >= clampedIndex && currentIndex < oldIndex) {
-              newPositions[key] = currentIndex + 1;
-            }
-          }
+    const finish = useCallback(async (data: WatchlistItem[]) => {
+        if (busy.current) return;
+        busy.current = true;
+        setError('');
+        setDragItems(data);
+        setSaving(true);
+        try {
+            await reorderWatchlist(data);
+        } catch {
+            setError('Could not save the new order.');
+        } finally {
+            busy.current = false;
+            setDragItems(undefined);
+            setSaving(false);
         }
+    }, [reorderWatchlist]);
 
-        positions.value = newPositions;
+    const move = useCallback((key: string, offset: number) => {
+        const from = watchlist.findIndex(item => item.key === key);
+        const to = from + offset;
+        if (from < 0 || to < 0 || to >= watchlist.length) return;
+        const next = [...watchlist];
+        const [item] = next.splice(from, 1);
+        next.splice(to, 0, item);
+        void finish(next);
+    }, [finish, watchlist]);
 
-        if (clampedIndex !== lastSwapIndex.value) {
-          runOnJS(onHapticMove)();
-          lastSwapIndex.value = clampedIndex;
+    const remove = useCallback(async (key: string) => {
+        if (removing.current.has(key)) return;
+        removing.current.add(key);
+        setError('');
+        try {
+            await removeEntry(key);
+        } catch {
+            setError('Could not remove this title.');
+        } finally {
+            removing.current.delete(key);
         }
-      }
+    }, [removeEntry]);
 
-      // Auto-scroll logic based on screen position of the card
-      const screenY = currentAbsoluteY - currentScrollY;
+    const open = useCallback((item: WatchlistItem) => {
+        router.push({ pathname: '/movie/[id]', params: { id: item.movieId, type: item.media_type || 'movie' } });
+    }, [router]);
+    const nativeDrag = Platform.OS !== 'web' && !reducedMotion;
+    const row = useCallback((item: WatchlistItem, drag?: () => void, active?: boolean) => (
+        <View style={[styles.row, {
+            backgroundColor: theme.colors.card,
+            borderColor: active ? theme.colors.primary : theme.colors.border,
+        }]}>
+            <Pressable onPress={() => open(item)} disabled={reordering} accessibilityRole="button" style={styles.main}>
+                <ImageWithFallback
+                    source={{ uri: item.posterPath ? `https://image.tmdb.org/t/p/w185${item.posterPath}` : '' }}
+                    style={styles.poster}
+                />
+                <View style={styles.caption}>
+                    <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={2}>{item.title}</Text>
+                    <Text style={{ color: theme.colors.secondary }}>
+                        {item.media_type === 'tv' ? 'Series' : item.media_type === 'movie' ? 'Film' : 'Saved title'}
+                        {(item.first_air_date || item.release_date) ? ` · ${(item.first_air_date || item.release_date)?.slice(0, 4)}` : ''}
+                    </Text>
+                </View>
+            </Pressable>
+            {drag ? (
+                <Pressable style={styles.action} onLongPress={drag} delayLongPress={160} disabled={saving}
+                    accessibilityLabel={`Reorder ${item.title}`} accessibilityHint="Long press and drag, or use move actions"
+                    accessibilityActions={[{ name: 'increment', label: 'Move down' }, { name: 'decrement', label: 'Move up' }]}
+                    onAccessibilityAction={event => move(item.key, event.nativeEvent.actionName === 'increment' ? 1 : -1)}>
+                    <Ionicons name="reorder-three-outline" color={theme.colors.primary} size={25} />
+                </Pressable>
+            ) : reordering ? (
+                <View style={styles.arrowGroup}>
+                    <Pressable style={styles.action} onPress={() => move(item.key, -1)} disabled={saving} accessibilityLabel={`Move ${item.title} up`}>
+                        <Ionicons name="chevron-up" size={18} color={theme.colors.primary} />
+                    </Pressable>
+                    <Pressable style={styles.action} onPress={() => move(item.key, 1)} disabled={saving} accessibilityLabel={`Move ${item.title} down`}>
+                        <Ionicons name="chevron-down" size={18} color={theme.colors.primary} />
+                    </Pressable>
+                </View>
+            ) : (
+                <Pressable style={styles.action} onPress={() => void remove(item.key)} accessibilityLabel={`Remove ${item.title}`} accessibilityRole="button">
+                    <Ionicons name="bookmark" color={theme.colors.primary} size={21} />
+                </Pressable>
+            )}
+        </View>
+    ), [theme, open, move, remove, reordering, saving]);
 
-      if (screenY < AUTO_SCROLL_ZONE && clampedIndex > 0) {
-        // Near top - scroll up
-        shouldAutoScroll.value = true;
-        autoScrollDirection.value = -1;
-      } else if (screenY > containerHeight.value - AUTO_SCROLL_ZONE && clampedIndex < itemsCount - 1) {
-        // Near bottom - scroll down
-        shouldAutoScroll.value = true;
-        autoScrollDirection.value = 1;
-      } else {
-        // In middle zone - stop auto-scrolling
-        shouldAutoScroll.value = false;
-        autoScrollDirection.value = 0;
-      }
-    }
-  );
-
-  const panGesture = Gesture.Pan()
-    .enabled(dragMode)
-    .activeOffsetY([-5, 5]) // Grab instantly on small vertical movements
-    .onStart(() => {
-      const currentPos = positions.value[id];
-      if (typeof currentPos !== 'number') return;
-
-      isDragging.value = true;
-      globalIsDragging.value = true;
-      zIndex.value = 100;
-      scale.value = withSpring(1.05, SPRING_CONFIG);
-
-      startTop.value = currentPos * ITEM_HEIGHT;
-      dragTranslationY.value = 0;
-      initialScrollY.value = scrollY.value;
-      activeDropIndex.value = currentPos;
-      lastSwapIndex.value = currentPos;
-
-      runOnJS(onHapticStart)();
-    })
-    .onUpdate((event) => {
-      if (!isDragging.value) return;
-      dragTranslationY.value = event.translationY;
-    })
-    .onFinalize(() => {
-      if (!isDragging.value) return;
-
-      isDragging.value = false;
-      globalIsDragging.value = false;
-      shouldAutoScroll.value = false;
-      autoScrollDirection.value = 0;
-      activeDropIndex.value = -1;
-      zIndex.value = 0;
-      scale.value = withSpring(1, SPRING_CONFIG);
-      dragTranslationY.value = 0;
-      lastSwapIndex.value = -1;
-
-      runOnJS(onHapticEnd)();
-      runOnJS(onReorderComplete)(positions.value);
-    });
-
-  const animatedStyle = useAnimatedStyle(() => {
-    return {
-      position: 'absolute',
-      top: top.value,
-      left: 0,
-      right: 0,
-      height: CARD_HEIGHT,
-      zIndex: zIndex.value,
-      transform: [{ scale: scale.value }],
-    };
-  });
-
-  const cardStyle = useAnimatedStyle(() => {
-    return {
-      borderColor: isDragging.value ? theme.colors.primary : theme.colors.border,
-      borderWidth: isDragging.value ? 2 : 1,
-      backgroundColor: isDragging.value ? theme.colors.card : theme.colors.card,
-      shadowOpacity: withSpring(isDragging.value ? 0.6 : 0.3),
-      shadowRadius: withSpring(isDragging.value ? 20 : 6),
-      elevation: isDragging.value ? 8 : 3,
-    };
-  });
-
-  return (
-    <Animated.View style={animatedStyle}>
-      <Animated.View style={[styles.movieCard, cardStyle]}>
-        <Pressable
-          onPress={() => onPress(item)}
-          style={({ pressed }) => [
-            styles.cardContent,
-            pressed && !dragMode ? { opacity: 0.7 } : null,
-          ]}
-          disabled={dragMode}
-        >
-          <ImageWithFallback
-            source={{
-              uri: item.posterPath
-                ? `https://image.tmdb.org/t/p/w500${item.posterPath}`
-                : '',
-            }}
-            style={[styles.poster, { backgroundColor: theme.colors.card }]}
-            type="poster"
-          />
-
-          <View style={styles.movieInfo}>
-            <Text style={[styles.movieTitle, { color: theme.colors.text }]} numberOfLines={2}>
-              {item.title}
-            </Text>
-
-            <View style={styles.movieDetails}>
-              <View style={[styles.typeBadge, { backgroundColor: theme.colors.primary + '10', borderColor: theme.colors.primary + '30' }]}>
-                <Text style={[styles.movieType, { color: theme.colors.primary }]}>
-                  {item.media_type === 'movie' ? 'Movie' : 'TV Series'}
+    const renderDrag = useCallback(({ item, drag, isActive }: RenderItemParams<WatchlistItem>) => row(item, reordering ? drag : undefined, isActive), [row, reordering]);
+    const renderNormal = useCallback(({ item }: { item: WatchlistItem }) => row(item), [row]);
+    const header = (
+        <GlassSurface style={styles.header}>
+            <View style={styles.caption}>
+                <Text style={[styles.heading, { color: theme.colors.text }]}>Your collection</Text>
+                <Text style={{ color: theme.colors.secondary }} accessibilityLiveRegion="polite">
+                    {error || (status === 'pending' ? 'Changes waiting to sync'
+                        : status === 'error' ? 'Storage or sync unavailable'
+                        : `${watchlist.length} ${watchlist.length === 1 ? 'title' : 'titles'}`)}
                 </Text>
-              </View>
-
-              <Text style={[styles.movieYear, { color: theme.colors.secondary }]}>
-                {item.release_date
-                  ? new Date(item.release_date).getFullYear()
-                  : item.first_air_date
-                    ? new Date(item.first_air_date).getFullYear()
-                    : 'N/A'}
-              </Text>
-
-              <View style={[styles.ratingBadge, { backgroundColor: WARNING_COLOR + '10', borderColor: WARNING_COLOR + '30' }]}>
-                <Ionicons name="star" size={12} color={WARNING_COLOR} />
-                <Text style={[styles.rating, { color: WARNING_COLOR }]}>
-                  {item.vote_average?.toFixed(1)}
-                </Text>
-              </View>
             </View>
-          </View>
-        </Pressable>
+            {watchlist.length > 1 && (
+                <Pressable onPress={() => setReordering(current => !current)} accessibilityRole="button"
+                    disabled={!!dragItems || saving} style={styles.action}>
+                    <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>{reordering ? 'Done' : 'Reorder'}</Text>
+                </Pressable>
+            )}
+        </GlassSurface>
+    );
 
-        <View style={styles.actions}>
-          {dragMode ? (
-            <GestureDetector gesture={panGesture}>
-              <View style={[styles.dragHandle, { backgroundColor: theme.colors.primary + '10', borderColor: theme.colors.primary + '30' }]}>
-                <Ionicons name="reorder-three" size={28} color={theme.colors.primary} />
-              </View>
-            </GestureDetector>
-          ) : (
-            <TouchableOpacity
-              style={[styles.actionButton, styles.removeButton]}
-              onPress={() => onRemove(Number(item.movieId), item.media_type || 'movie')}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              accessibilityLabel="Remove from watchlist"
-            >
-              <Ionicons name="trash-outline" size={20} color={ERROR_COLOR} />
-            </TouchableOpacity>
-          )}
+    return (
+        <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
+            {header}
+            {nativeDrag ? (
+                <DraggableFlatList data={dragItems ?? watchlist} renderItem={renderDrag} keyExtractor={itemKey}
+                    onDragBegin={() => setDragItems(watchlist)}
+                    onDragEnd={({ data, from, to }) => {
+                        if (from === to) setDragItems(undefined);
+                        else void finish(data);
+                    }}
+                    activationDistance={8} autoscrollThreshold={70} autoscrollSpeed={110}
+                    contentContainerStyle={styles.list} windowSize={5} initialNumToRender={7}
+                />
+            ) : (
+                <FlatList data={dragItems ?? watchlist} renderItem={renderNormal} keyExtractor={itemKey}
+                    contentContainerStyle={styles.list} windowSize={5} initialNumToRender={7}
+                    ListEmptyComponent={
+                        <View style={styles.empty}>
+                            {status === 'loading' ? <ActivityIndicator color={theme.colors.primary} /> :
+                                <Text style={{ color: theme.colors.secondary }}>
+                                    {status === 'error' ? 'Couldn’t load saved titles.' : 'Save a film or series to start your collection.'}
+                                </Text>}
+                        </View>
+                    }
+                />
+            )}
         </View>
-      </Animated.View>
-    </Animated.View>
-  );
+    );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    // backgroundColor applied inline via theme
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 24,
-    paddingTop: 60,
-    borderBottomWidth: 1,
-    zIndex: 10,
-  },
-  headerLeft: {
-    flex: 1,
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  dragModeButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  dragModeText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  movieCard: {
-    borderRadius: 16,
-    height: CARD_HEIGHT,
-    flexDirection: 'row',
-    alignItems: 'center',
-    overflow: 'hidden',
-  },
-  cardContent: {
-    flex: 1,
-    flexDirection: 'row',
-    padding: 16,
-    alignItems: 'center',
-  },
-  poster: {
-    width: 60,
-    height: 90,
-    borderRadius: 10,
-  },
-  movieInfo: {
-    flex: 1,
-    marginLeft: 16,
-    justifyContent: 'center',
-  },
-  movieTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-    marginBottom: 8,
-    lineHeight: 22,
-  },
-  movieDetails: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  typeBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  movieType: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  movieYear: {
-    fontSize: 14,
-    fontWeight: '500',
-    marginLeft: 8,
-  },
-  ratingBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    gap: 4,
-    marginLeft: 8,
-  },
-  rating: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  actions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingRight: 16,
-  },
-  actionButton: {
-    padding: 10,
-    borderRadius: 8,
-  },
-  removeButton: {
-    backgroundColor: 'rgba(255, 107, 107, 0.1)',
-    paddingHorizontal: 12,
-  },
-  dragHandle: {
-    padding: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 40,
-    paddingBottom: 100,
-  },
-  emptyTitle: {
-    fontSize: 24,
-    fontWeight: '700',
-    marginTop: 20,
-    marginBottom: 12,
-    textAlign: 'center',
-  },
-  emptyText: {
-    fontSize: 16,
-    textAlign: 'center',
-    lineHeight: 24,
-    fontWeight: '400',
-  },
+    screen: { flex: 1 },
+    header: { marginHorizontal: 16, marginTop: 16, marginBottom: 8, padding: 16, alignItems: 'center', flexDirection: 'row', gap: 12 },
+    heading: { fontSize: 25, fontWeight: '800', letterSpacing: -0.6 },
+    list: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 28 },
+    row: { flexDirection: 'row', alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, marginBottom: 10, minHeight: 94 },
+    main: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 },
+    caption: { flex: 1, gap: 4 },
+    title: { fontSize: 16, fontWeight: '700' },
+    poster: { width: 50, height: 74, borderRadius: 9 },
+    arrowGroup: { flexDirection: 'row' },
+    action: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
+    empty: { padding: 24, alignItems: 'center' },
 });

@@ -94,7 +94,7 @@ export const classifierService = {
                 confidence = aiResult.confidence || 0.8;
 
             } catch (error) {
-                console.warn("AI classification failed, falling back to keywords:", error);
+
             }
         }
 

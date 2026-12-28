@@ -1,86 +1,44 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { Image } from 'expo-image';
+import React, { memo, useEffect, useState } from 'react';
+import { ImageStyle, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { useTheme } from '../contexts/ThemeContext';
 
-interface ImageWithFallbackProps {
-  source: { uri: string };
-  style: any;
-  type?: 'poster' | 'cast' | 'backdrop';
+interface Props {
+    source: { uri: string };
+    style: StyleProp<ImageStyle | ViewStyle>;
+    type?: 'poster' | 'cast' | 'backdrop';
 }
 
-export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
-  source,
-  style,
-  type = 'poster',
-}) => {
-  const { theme } = useTheme();
-  const [imageError, setImageError] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
-
-  const getIconSize = () => {
-    switch (type) {
-      case 'cast':
-        return 20;
-      case 'backdrop':
-        return 32;
-      default:
-        return 40;
-    }
-  };
-
-  const getIconName = () => {
-    switch (type) {
-      case 'cast':
-        return 'person-outline';
-      default:
-        return 'film-outline';
-    }
-  };
-
-  if (imageError || !source?.uri) {
+export const ImageWithFallback = memo(function ImageWithFallback({ source, style, type = 'poster' }: Props) {
+    const { theme, reducedMotion } = useTheme();
+    const [failedUri, setFailedUri] = useState<string>();
+    const uri = source.uri;
+    useEffect(() => setFailedUri(undefined), [uri]);
+    const showImage = !!uri && failedUri !== uri;
     return (
-      <View style={[style, styles.placeholder, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-        <Ionicons name={getIconName()} size={getIconSize()} color={theme.colors.border} />
-      </View>
-    );
-  }
-
-  return (
-    <View style={[style, styles.container]}>
-      <Image
-        source={source}
-        style={[style, !imageLoaded && styles.hidden]}
-        onError={() => setImageError(true)}
-        onLoad={() => setImageLoaded(true)}
-        fadeDuration={300}
-        resizeMode="cover"
-      />
-      {!imageLoaded && (
-        <View style={[style, styles.loadingPlaceholder, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-          <Ionicons name="image-outline" size={getIconSize()} color={theme.colors.border} />
+        <View style={[styles.frame, { backgroundColor: theme.colors.card }, style as StyleProp<ViewStyle>]}>
+            {showImage ? (
+                <Image
+                    source={uri}
+                    style={StyleSheet.absoluteFill}
+                    cachePolicy="disk"
+                    recyclingKey={uri}
+                    contentFit="cover"
+                    transition={reducedMotion ? 0 : 140}
+                    onError={() => setFailedUri(uri)}
+                />
+            ) : (
+                <Ionicons
+                    name={type === 'cast' ? 'person-outline' : 'film-outline'}
+                    size={type === 'cast' ? 20 : 30}
+                    color={theme.colors.secondary}
+                />
+            )}
         </View>
-      )}
-    </View>
-  );
-};
+    );
+});
 
 const styles = StyleSheet.create({
-  container: {
-    overflow: 'hidden',
-  },
-  placeholder: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  loadingPlaceholder: {
-    position: 'absolute',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  hidden: {
-    opacity: 0,
-  },
+    frame: { overflow: 'hidden', justifyContent: 'center', alignItems: 'center' },
 });

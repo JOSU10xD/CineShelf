@@ -4,7 +4,7 @@
     "slug": "CineShelf",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/cinelogo.jpeg",
+    "icon": "./assets/images/cinelogo.png",
     "scheme": "cineshelf",
     "backgroundColor": "#0A0A0A",
     "userInterfaceStyle": "automatic",
@@ -14,12 +14,13 @@
       "bundleIdentifier": "com.cineshelf",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      }
+      },
+      "buildNumber": "1"
     },
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#0A0A0A",
-        "foregroundImage": "./assets/images/cinelogo.jpeg"
+        "foregroundImage": "./assets/images/cinelogo.png"
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
@@ -27,7 +28,7 @@
     },
     "web": {
       "output": "static",
-      "favicon": "./assets/images/cinelogo.jpeg"
+      "favicon": "./assets/images/cinelogo.png"
     },
     "plugins": [
       "expo-router",

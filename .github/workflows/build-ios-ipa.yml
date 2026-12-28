@@ -1,0 +1,117 @@
+name: CineShelf iOS Release IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/cineshelf-ios-release]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cineshelf-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-release:
+    if: github.ref == 'refs/heads/codex/cineshelf-ios-release'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      CI: 'true'
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL }}
+      EXPO_PUBLIC_FIREBASE_API_KEY: ${{ secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+      EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+      EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+      EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ vars.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET }}
+      EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
+      EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID }}
+      EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - name: Validate public release configuration
+        run: node scripts/ios-release-env.cjs
+
+      - name: Select Xcode 26.5
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 26.5"
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "26.5"
+          pod --version
+
+      - name: Install and test dependencies
+        run: |
+          npm ci --no-audit
+          npm ci --prefix server --no-audit
+          npm test
+          npm test --prefix server
+          npx --no-install tsc --noEmit
+
+      - name: Generate iOS project and install pods
+        run: |
+          mkdir -p "$RUNNER_TEMP/cineshelf-logs"
+          if [ ! -d ios ]; then
+            npx --no-install expo prebuild --platform ios --no-install 2>&1 | tee "$RUNNER_TEMP/cineshelf-logs/prebuild.log"
+          fi
+          (cd ios && pod install) 2>&1 | tee "$RUNNER_TEMP/cineshelf-logs/pods.log"
+
+      - name: Compile and verify the unsigned device IPA
+        env:
+          FORCE_BUNDLING: '1'
+        run: bash scripts/build-ios-release.sh
+
+      - name: Upload the verified unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineShelf-iOS-Release-unsigned
+          path: |
+            ${{ runner.temp }}/cineshelf-artifact/*.ipa
+            ${{ runner.temp }}/cineshelf-artifact/*.sha256
+            ${{ runner.temp }}/cineshelf-artifact/verification.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Redact client configuration from diagnostic files
+        if: failure()
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const source = path.join(process.env.RUNNER_TEMP, 'cineshelf-logs');
+          const target = path.join(process.env.RUNNER_TEMP, 'cineshelf-redacted-logs');
+          if (!fs.existsSync(source)) process.exit(0);
+          const values = Object.entries(process.env).filter(([name, value]) =>
+            name.startsWith('EXPO_PUBLIC_') && value && value.length > 3);
+          fs.mkdirSync(target, { recursive: true });
+          for (const file of fs.readdirSync(source).filter(name => name.endsWith('.log'))) {
+            let contents = fs.readFileSync(path.join(source, file), 'utf8');
+            for (const [name, value] of values) contents = contents.split(value).join('[' + name + ' redacted]');
+            fs.writeFileSync(path.join(target, file), contents);
+          }
+          NODE
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineShelf-iOS-Build-Logs
+          path: ${{ runner.temp }}/cineshelf-redacted-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 5
