@@ -1,6 +1,6 @@
 # CineShelf iOS Release
 
-The workflow builds `com.cineshelf` version **1.0.0 (1)** on a standard macOS 26 ARM64 runner with Xcode 26.5. It follows the successful [Verdant Release build](https://github.com/JOSU10xD/verdant-ios-builds/actions/runs/47394421861). GitHub provides standard runner compute for public repositories. [Runner image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md) · [Billing and usage](https://docs.github.com/en/actions/concepts/billing-and-usage)
+The workflow builds `com.cineshelf` version **1.0.0 (1)** on a standard macOS 15 Intel runner with Xcode 26.3. It follows the successful [Verdant Release build](https://github.com/JOSU10xD/verdant-ios-builds/actions/runs/47394421861). GitHub provides standard runner compute for public repositories. [Runner image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md) · [Billing and usage](https://docs.github.com/en/actions/concepts/billing-and-usage)
 
 The initial trigger is a push to `codex/cineshelf-ios-release`. The workflow is also dispatchable once GitHub recognizes it from its default branch. The Render workflow only listens to `deploy/server-free-host`. CocoaPods resolves the generated project on the runner. The JavaScript dependency graphs use the committed npm lockfiles.
 

@@ -19,7 +19,7 @@ concurrency:
 jobs:
   ios-release:
     if: github.ref == 'refs/heads/codex/cineshelf-ios-release'
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       EXPO_NO_TELEMETRY: '1'
@@ -47,13 +47,13 @@ jobs:
       - name: Validate public release configuration
         run: node scripts/ios-release-env.cjs
 
-      - name: Select Xcode 26.5
+      - name: Select Xcode 26.3
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          test "$(xcodebuild -version | head -n 1)" = "Xcode 26.5"
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "26.5"
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 26.3"
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "26.2"
           pod --version
 
       - name: Install and test dependencies
