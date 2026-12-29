@@ -4,7 +4,9 @@ import React, { useEffect } from 'react';
 import {
     Alert,
     BackHandler,
+    Platform,
     Pressable,
+    ScrollView,
     StyleSheet,
     Text,
     TouchableOpacity,
@@ -13,10 +15,12 @@ import {
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+    Easing,
+    Extrapolation,
+    interpolate,
     runOnJS,
     useAnimatedStyle,
     useSharedValue,
-    withSpring,
     withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,13 +29,14 @@ import { useDrawer } from '../contexts/DrawerContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
-import { GlassSurface } from './GlassSurface';
 import { ObsidianAvatar } from './ObsidianAvatars';
-import { ObsidianBrandLockup } from './ObsidianUI';
+import { SpineMorphButton, obsidian } from './ObsidianUI';
+
+const DRAWER_EASE = Easing.bezier(0.22, 1, 0.36, 1);
 
 export const Drawer = () => {
     const { isOpen, closeDrawer, drawerProgress } = useDrawer();
-    const { theme, reducedMotion } = useTheme();
+    const { theme, reducedMotion, reducedTransparency, effectMode } = useTheme();
     const { colors } = theme;
     const insets = useSafeAreaInsets();
     const width = Math.min(useWindowDimensions().width * 0.82, 316);
@@ -41,27 +46,26 @@ export const Drawer = () => {
     const { profile } = useUserProfile(user?.uid);
     const { watchlist } = useApp();
 
-    // Left-aligned drawer slides in from -width -> 0
-    const translateX = useSharedValue(-width);
-    const backdropOpacity = useSharedValue(0);
     const zIndex = useSharedValue(-1);
     const opened = useSharedValue(false);
+    const onDiscover = pathname === '/discover' || pathname === '/(tabs)/discover' || pathname === '/';
 
     useEffect(() => {
         opened.value = isOpen;
         if (isOpen) {
             zIndex.value = 1000;
-            translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
-            drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
-            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 240 });
+            drawerProgress.value = reducedMotion
+                ? 1
+                : withTiming(1, { duration: 330, easing: DRAWER_EASE });
         } else {
-            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 230 }, finished => {
-                if (finished) zIndex.value = -1;
-            });
-            drawerProgress.value = withTiming(0, { duration: reducedMotion ? 0 : 230 });
-            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 210 });
+            drawerProgress.value = reducedMotion
+                ? 0
+                : withTiming(0, { duration: 300, easing: DRAWER_EASE }, finished => {
+                    if (finished) zIndex.value = -1;
+                });
+            if (reducedMotion) zIndex.value = -1;
         }
-    }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened, drawerProgress]);
+    }, [isOpen, reducedMotion, zIndex, drawerProgress, opened]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -73,14 +77,38 @@ export const Drawer = () => {
     }, [isOpen, closeDrawer]);
 
     const drawerStyle = useAnimatedStyle(() => ({
-        transform: [{ translateX: translateX.value }],
+        transform: [{ translateX: interpolate(drawerProgress.value, [0, 1], [-width, 0], Extrapolation.CLAMP) }],
         zIndex: zIndex.value,
     }));
 
     const backdropStyle = useAnimatedStyle(() => ({
-        opacity: backdropOpacity.value,
+        opacity: interpolate(drawerProgress.value, [0, 1], [0, 0.58], Extrapolation.CLAMP),
         zIndex: zIndex.value === 1000 ? 999 : -1,
     }));
+
+    const profileAnimStyle = useAnimatedStyle(() => {
+        if (reducedMotion) return {};
+        return {
+            opacity: interpolate(drawerProgress.value, [0.15, 0.72], [0, 1], Extrapolation.CLAMP),
+            transform: [{ translateX: interpolate(drawerProgress.value, [0.15, 0.72], [-10, 0], Extrapolation.CLAMP) }],
+        };
+    });
+
+    const primaryAnimStyle = useAnimatedStyle(() => {
+        if (reducedMotion) return {};
+        return {
+            opacity: interpolate(drawerProgress.value, [0.24, 0.82], [0, 1], Extrapolation.CLAMP),
+            transform: [{ translateX: interpolate(drawerProgress.value, [0.24, 0.82], [-12, 0], Extrapolation.CLAMP) }],
+        };
+    });
+
+    const toolsAnimStyle = useAnimatedStyle(() => {
+        if (reducedMotion) return {};
+        return {
+            opacity: interpolate(drawerProgress.value, [0.34, 0.94], [0, 1], Extrapolation.CLAMP),
+            transform: [{ translateX: interpolate(drawerProgress.value, [0.34, 0.94], [-12, 0], Extrapolation.CLAMP) }],
+        };
+    });
 
     const handleNavigation = (route: string) => {
         closeDrawer();
@@ -97,32 +125,25 @@ export const Drawer = () => {
         }
     };
 
-    // Interactive swipe-left to dismiss
+    // Interactive swipe-left to dismiss synchronized with single drawerProgress
     const swipeClose = Gesture.Pan()
         .enabled(isOpen)
         .activeOffsetX(-14)
         .failOffsetY([-16, 16])
         .onUpdate(event => {
             const nextX = Math.max(-width, Math.min(0, event.translationX));
-            translateX.value = nextX;
-            const progress = Math.max(0, Math.min(1, 1 + nextX / width));
-            drawerProgress.value = progress;
-            backdropOpacity.value = 0.62 * progress;
+            drawerProgress.value = Math.max(0, Math.min(1, 1 + nextX / width));
         })
         .onEnd(event => {
             if (event.translationX < -width * 0.28 || event.velocityX < -550) {
                 runOnJS(closeDrawer)();
             } else {
-                translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
-                drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
-                backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
+                drawerProgress.value = reducedMotion ? 1 : withTiming(1, { duration: 240, easing: DRAWER_EASE });
             }
         })
         .onFinalize((_event, success) => {
             if (success || !opened.value) return;
-            translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
-            drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
-            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
+            drawerProgress.value = reducedMotion ? 1 : withTiming(1, { duration: 240, easing: DRAWER_EASE });
         });
 
     const primaryLinks = [
@@ -163,6 +184,13 @@ export const Drawer = () => {
         );
     };
 
+    const solid = reducedTransparency || effectMode === 'performance';
+    const drawerBg = solid
+        ? colors.card
+        : theme.dark
+            ? 'rgba(15, 17, 22, 0.94)'
+            : 'rgba(244, 242, 237, 0.96)';
+
     return (
         <>
             <Animated.View
@@ -178,50 +206,66 @@ export const Drawer = () => {
                     pointerEvents={isOpen ? 'auto' : 'none'}
                     accessibilityViewIsModal={isOpen}
                     importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
-                    style={[styles.drawer, drawerStyle, { width, borderRightColor: colors.border }]}
+                    style={[
+                        styles.drawer,
+                        drawerStyle,
+                        {
+                            width,
+                            borderRightColor: colors.border,
+                            backgroundColor: drawerBg,
+                        },
+                        Platform.OS === 'web' && !solid ? ({ backdropFilter: 'blur(20px) saturate(140%)', WebkitBackdropFilter: 'blur(20px) saturate(140%)' } as any) : undefined,
+                    ]}
                 >
-                    <GlassSurface style={styles.surface}>
-                        <View style={[styles.brandBar, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
-                            <ObsidianBrandLockup />
-                            <Pressable
-                                onPress={closeDrawer}
-                                style={styles.closeButton}
-                                accessibilityRole="button"
-                                accessibilityLabel="Close navigation"
-                            >
-                                <Ionicons name="close" size={20} color={colors.secondary} />
-                            </Pressable>
+                    <View style={styles.surface}>
+                        <View
+                            style={[
+                                styles.brandBar,
+                                {
+                                    paddingTop: insets.top + 8,
+                                    paddingLeft: obsidian.gutter + 44 + 12,
+                                    borderBottomColor: colors.border,
+                                },
+                            ]}
+                        >
+                            <Text style={[styles.brandWordmark, { color: colors.text }]}>CineShelf</Text>
                         </View>
 
-                        {user && (
-                            <View style={[styles.profileBar, { borderBottomColor: colors.border }]}>
-                                <ObsidianAvatar id={profile?.avatarId} size={42} />
-                                <View style={styles.userTextContainer}>
-                                    <Text style={[styles.username, { color: colors.text }]} numberOfLines={1}>
-                                        {profile?.username || 'Collector'}
-                                    </Text>
-                                    <View style={styles.profileMetaRow}>
-                                        <Text style={[styles.countText, { color: colors.secondary }]}>
-                                            {watchlist.length} {watchlist.length === 1 ? 'title' : 'titles'}
+                        <ScrollView
+                            style={styles.scrollBody}
+                            contentContainerStyle={styles.scrollContent}
+                            showsVerticalScrollIndicator={false}
+                        >
+                            {user && (
+                                <Animated.View style={[styles.profileBar, { borderBottomColor: colors.border }, profileAnimStyle]}>
+                                    <ObsidianAvatar id={profile?.avatarId} size={42} />
+                                    <View style={styles.userTextContainer}>
+                                        <Text style={[styles.username, { color: colors.text }]} numberOfLines={1}>
+                                            {profile?.username || 'Collector'}
                                         </Text>
-                                        <Text style={{ color: colors.secondary, fontSize: 12 }}>·</Text>
-                                        <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
-                                            <Text style={[styles.editProfileText, { color: colors.primary }]}>Edit Profile</Text>
-                                        </TouchableOpacity>
+                                        <View style={styles.profileMetaRow}>
+                                            <Text style={[styles.countText, { color: colors.secondary }]}>
+                                                {watchlist.length} {watchlist.length === 1 ? 'title' : 'titles'}
+                                            </Text>
+                                            <Text style={{ color: colors.secondary, fontSize: 12 }}>·</Text>
+                                            <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
+                                                <Text style={[styles.editProfileText, { color: colors.primary }]}>Edit Profile</Text>
+                                            </TouchableOpacity>
+                                        </View>
                                     </View>
-                                </View>
-                            </View>
-                        )}
+                                </Animated.View>
+                            )}
 
-                        <View style={styles.content}>
-                            <View style={styles.menuGroup}>
-                                {primaryLinks.map(renderLink)}
+                            <View style={styles.content}>
+                                <Animated.View style={[styles.menuGroup, primaryAnimStyle]}>
+                                    {primaryLinks.map(renderLink)}
+                                </Animated.View>
+                                <View style={[styles.divider, { backgroundColor: colors.border }]} />
+                                <Animated.View style={[styles.menuGroup, toolsAnimStyle]}>
+                                    {toolLinks.map(renderLink)}
+                                </Animated.View>
                             </View>
-                            <View style={[styles.divider, { backgroundColor: colors.border }]} />
-                            <View style={styles.menuGroup}>
-                                {toolLinks.map(renderLink)}
-                            </View>
-                        </View>
+                        </ScrollView>
 
                         <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: insets.bottom + 14 }]}>
                             {user ? (
@@ -245,9 +289,21 @@ export const Drawer = () => {
                             )}
                             <Text style={[styles.versionText, { color: colors.secondary }]}>CineShelf · v2.0.0</Text>
                         </View>
-                    </GlassSurface>
+                    </View>
                 </Animated.View>
             </GestureDetector>
+
+            {(onDiscover || isOpen) && (
+                <View
+                    pointerEvents="box-none"
+                    style={[
+                        styles.persistentTrigger,
+                        { top: insets.top + 8, left: obsidian.gutter },
+                    ]}
+                >
+                    <SpineMorphButton lightOverride={onDiscover} />
+                </View>
+            )}
         </>
     );
 };
@@ -276,11 +332,27 @@ const styles = StyleSheet.create({
     },
     brandBar: {
         flexDirection: 'row',
-        justifyContent: 'space-between',
         alignItems: 'center',
-        paddingHorizontal: 18,
+        paddingRight: 18,
         paddingBottom: 12,
+        minHeight: 56,
         borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    brandWordmark: {
+        fontSize: 18,
+        fontWeight: '600',
+        letterSpacing: -0.5,
+        lineHeight: 44,
+    },
+    scrollBody: {
+        flex: 1,
+    },
+    scrollContent: {
+        flexGrow: 1,
+    },
+    persistentTrigger: {
+        position: 'absolute',
+        zIndex: 1100,
     },
     profileBar: {
         flexDirection: 'row',

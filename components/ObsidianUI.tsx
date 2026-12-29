@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react';
 import React, { useEffect } from 'react';
 import { Platform, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import Animated, {
+    Extrapolation,
     interpolate,
     useAnimatedStyle,
     useSharedValue,
@@ -290,16 +291,21 @@ export function CuratedSpineMark({ size = 26, color, badge = true }: { size?: nu
 export function SpineMorphButton({ lightOverride = false }: { lightOverride?: boolean }) {
     const { isOpen, toggleDrawer, drawerProgress } = useDrawer();
     const { theme: { colors }, reducedMotion } = useTheme();
-    const ink = lightOverride ? '#F5F6F8' : colors.text;
-    const cutout = lightOverride ? 'rgba(11,12,16,0.85)' : colors.background;
+    const useLight = lightOverride && !isOpen;
+    const ink = useLight ? '#F5F6F8' : colors.text;
+    const cutout = useLight ? 'rgba(11,12,16,0.85)' : (isOpen ? colors.card : colors.background);
+
+    const badgeStyle = useAnimatedStyle(() => ({
+        opacity: lightOverride ? interpolate(drawerProgress.value, [0, 0.35], [1, 0], Extrapolation.CLAMP) : 0,
+    }));
 
     const leftSpineStyle = useAnimatedStyle(() => {
         const p = drawerProgress.value;
         return {
             transform: [
-                { translateX: interpolate(p, [0, 1], [0, 5.6]) },
-                { rotate: `${interpolate(p, [0, 1], [0, 45])}deg` },
-                { scaleY: interpolate(p, [0, 1], [1, 1.2]) },
+                { translateX: interpolate(p, [0.2, 1], [0, 5.6], Extrapolation.CLAMP) },
+                { rotate: `${interpolate(p, [0.2, 1], [0, 45], Extrapolation.CLAMP)}deg` },
+                { scaleY: interpolate(p, [0.2, 1], [1, 1.22], Extrapolation.CLAMP) },
             ],
         };
     });
@@ -307,11 +313,11 @@ export function SpineMorphButton({ lightOverride = false }: { lightOverride?: bo
     const centerSpineStyle = useAnimatedStyle(() => {
         const p = drawerProgress.value;
         return {
-            opacity: interpolate(p, [0, 0.55], [1, 0]),
+            opacity: interpolate(p, [0, 0.45], [1, 0], Extrapolation.CLAMP),
             transform: [
-                { rotate: `${interpolate(p, [0, 1], [-9, 0])}deg` },
-                { translateY: interpolate(p, [0, 1], [-0.3, 2]) },
-                { scaleY: interpolate(p, [0, 0.6], [1, 0.15]) },
+                { rotate: `${interpolate(p, [0, 0.45], [-9, 0], Extrapolation.CLAMP)}deg` },
+                { translateY: interpolate(p, [0, 0.45], [-0.3, 2], Extrapolation.CLAMP) },
+                { scaleY: interpolate(p, [0, 0.45], [1, 0.1], Extrapolation.CLAMP) },
             ],
         };
     });
@@ -320,9 +326,9 @@ export function SpineMorphButton({ lightOverride = false }: { lightOverride?: bo
         const p = drawerProgress.value;
         return {
             transform: [
-                { translateX: interpolate(p, [0, 1], [0, -5.6]) },
-                { rotate: `${interpolate(p, [0, 1], [0, -45])}deg` },
-                { scaleY: interpolate(p, [0, 1], [1, 1.2]) },
+                { translateX: interpolate(p, [0.2, 1], [0, -5.6], Extrapolation.CLAMP) },
+                { rotate: `${interpolate(p, [0.2, 1], [0, -45], Extrapolation.CLAMP)}deg` },
+                { scaleY: interpolate(p, [0.2, 1], [1, 1.22], Extrapolation.CLAMP) },
             ],
         };
     });
@@ -330,13 +336,13 @@ export function SpineMorphButton({ lightOverride = false }: { lightOverride?: bo
     const shelfStyle = useAnimatedStyle(() => {
         const p = drawerProgress.value;
         return {
-            opacity: interpolate(p, [0, 0.5], [1, 0]),
-            transform: [{ scaleX: interpolate(p, [0, 0.6], [1, 0.2]) }],
+            opacity: interpolate(p, [0, 0.48], [1, 0], Extrapolation.CLAMP),
+            transform: [{ scaleX: interpolate(p, [0, 0.48], [1, 0.05], Extrapolation.CLAMP) }],
         };
     });
 
     const notchStyle = useAnimatedStyle(() => ({
-        opacity: interpolate(drawerProgress.value, [0, 0.4], [0.9, 0]),
+        opacity: interpolate(drawerProgress.value, [0, 0.32], [0.9, 0], Extrapolation.CLAMP),
     }));
 
     return (
@@ -348,6 +354,7 @@ export function SpineMorphButton({ lightOverride = false }: { lightOverride?: bo
             scaleTo={reducedMotion ? 1 : 0.94}
             style={styles.spineMorphTouch}
         >
+            <Animated.View pointerEvents="none" style={[styles.spineMorphBadgeBg, badgeStyle]} />
             <View style={{ transform: [{ scale: 1.15 }], alignItems: 'center' }}>
                 <View style={styles.spinesRow}>
                     <Animated.View style={[styles.spine, { backgroundColor: ink }, leftSpineStyle]}>
@@ -428,6 +435,15 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         borderRadius: obsidian.radiusSm,
         borderCurve: 'continuous',
+        overflow: 'hidden',
+    },
+    spineMorphBadgeBg: {
+        ...StyleSheet.absoluteFillObject,
+        borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
+        backgroundColor: 'rgba(8, 9, 12, 0.56)',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
     },
     headerWrap: {
         flexDirection: 'row',

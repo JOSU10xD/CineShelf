@@ -323,19 +323,23 @@ export default function WatchlistScreen() {
                     data={dragItems ?? watchlist}
                     renderItem={renderDrag}
                     keyExtractor={itemKey}
+                    style={styles.listContainer}
+                    containerStyle={styles.listContainer}
                     onDragBegin={() => {
                         setOpenMoves(undefined);
                         feedback('selection');
                         setDragItems(watchlist);
                     }}
                     onPlaceholderIndexChange={throttledSelectionHaptic}
+                    onRelease={() => {
+                        lastHaptic.current = 0;
+                    }}
                     onDragEnd={({ data, from, to }) => {
                         if (from === to) setDragItems(undefined);
                         else void finish(data, dragItems ?? watchlist);
                     }}
-                    activationDistance={8}
-                    autoscrollThreshold={64}
-                    autoscrollSpeed={115}
+                    autoscrollThreshold={76}
+                    autoscrollSpeed={180}
                     animationConfig={
                         reducedMotion
                             ? { stiffness: 1000, damping: 65, overshootClamping: true }
@@ -343,7 +347,7 @@ export default function WatchlistScreen() {
                     }
                     contentContainerStyle={[styles.list, { paddingBottom: clearance }]}
                     windowSize={5}
-                    initialNumToRender={8}
+                    initialNumToRender={10}
                     ListEmptyComponent={empty}
                 />
             ) : (
@@ -351,9 +355,10 @@ export default function WatchlistScreen() {
                     data={shown}
                     renderItem={renderNormal}
                     keyExtractor={itemKey}
+                    style={styles.listContainer}
                     contentContainerStyle={[styles.list, { paddingBottom: clearance }]}
                     windowSize={5}
-                    initialNumToRender={8}
+                    initialNumToRender={10}
                     ListEmptyComponent={empty}
                 />
             )}
@@ -363,6 +368,7 @@ export default function WatchlistScreen() {
 
 const styles = StyleSheet.create({
     screen: { flex: 1 },
+    listContainer: { flex: 1 },
     header: {
         paddingHorizontal: obsidian.gutter,
         marginBottom: 8,

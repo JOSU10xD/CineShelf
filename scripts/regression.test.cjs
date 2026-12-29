@@ -301,3 +301,43 @@ test('recommendations v2 cache preserves matchKind and backdrop_path and never c
         recApi.recommendationApi.recommend = origRecommend;
     }
 });
+
+test('100-entry watchlist fixture preserves manual order across long-range moves, filters, undo, and reload', async () => {
+    const items = Array.from({ length: 100 }, (_, i) =>
+        parseWatchlistItem({
+            movieId: String(1000 + i),
+            title: `Archive Title ${i + 1}`,
+            media_type: i % 3 === 0 ? 'tv' : 'movie',
+            position: i,
+        }, String(1000 + i)),
+    );
+    assert.equal(items.length, 100);
+
+    // Move item 0 -> position 60 (simulating long drag-and-drop scroll)
+    const movedDown = [...items];
+    const [first] = movedDown.splice(0, 1);
+    movedDown.splice(60, 0, first);
+    const patchDown = reorderPatch(items, movedDown);
+    const afterDown = applyWatchlistPatch(items, patchDown);
+    assert.equal(afterDown[60].key, items[0].key);
+    assert.equal(afterDown[0].key, items[1].key);
+
+    // Reverse move: position 60 -> position 5
+    const movedUp = [...afterDown];
+    const [target] = movedUp.splice(60, 1);
+    movedUp.splice(5, 0, target);
+    const afterUp = applyWatchlistPatch(afterDown, reorderPatch(afterDown, movedUp));
+    assert.equal(afterUp[5].key, items[0].key);
+
+    // Film / Series filter view never mutates manual order
+    const filmsOnly = afterUp.filter(x => x.media_type === 'movie');
+    const seriesOnly = afterUp.filter(x => x.media_type === 'tv');
+    assert(filmsOnly.length > 60 && seriesOnly.length > 30);
+    assert.equal(afterUp.length, 100);
+
+    // Undo restores original order and backup/restore roundtrips all 100 entries
+    const undone = applyWatchlistPatch(afterUp, reorderPatch(afterUp, items));
+    assert.deepEqual(undone.map(x => x.key), items.map(x => x.key));
+    const reloaded = readWatchlistBackup(makeWatchlistBackup(afterUp));
+    assert.deepEqual(reloaded.map(x => x.key), afterUp.map(x => x.key));
+});

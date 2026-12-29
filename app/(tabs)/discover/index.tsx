@@ -31,7 +31,6 @@ import {
 } from '../../../components/ObsidianEffects';
 import {
     ObsidianPressable,
-    SpineMorphButton,
     obsidian,
     useRailClearance,
 } from '../../../components/ObsidianUI';
@@ -285,11 +284,7 @@ export default function DiscoverScreen() {
                                 locations={[0, 0.36, 0.78, 1]}
                                 style={StyleSheet.absoluteFill}
                             />
-                            <View style={[styles.heroTopBar, { paddingTop: insets.top + 8 }]}>
-                                <View style={styles.spineBadge}>
-                                    <SpineMorphButton lightOverride />
-                                </View>
-                            </View>
+                            <View style={[styles.heroTopBar, { paddingTop: insets.top + 8, minHeight: insets.top + 52 }]} />
                             <KineticTypography triggerKey={`${lead.media_type}:${lead.id}`} style={styles.heroCaption}>
                                 <Text style={[styles.heroEyebrow, { color: 'rgba(245,246,248,0.78)' }]}>
                                     {heroEyebrow}
@@ -305,9 +300,7 @@ export default function DiscoverScreen() {
                             </KineticTypography>
                         </Pressable>
                     ) : (
-                        <View style={[styles.compactTopBar, { paddingTop: insets.top + 10 }]}>
-                            <SpineMorphButton />
-                        </View>
+                        <View style={[styles.compactTopBar, { paddingTop: insets.top + 10, minHeight: insets.top + 62 }]} />
                     )}
 
                     <View style={styles.filterBar}>
