@@ -5,12 +5,25 @@ import { isMediaType, mediaKey, MediaType } from './mediaIdentity';
 import { recommendationApi } from './recommendationApi';
 
 type Preferences = NonNullable<UserProfile['preferences']>;
+export type MatchKind = 'verified_title' | 'strongest_plot_match' | 'possible_plot_match' | 'related' | 'discovery';
+
+export interface RecommendationDiagnostics {
+    provider: string;
+    model?: string;
+    durationMs: number;
+    failureCategory?: string;
+    fallbackUsed: boolean;
+    strongCandidateFound: boolean;
+}
+
 export interface Recommendation {
     id: number;
     media_type: MediaType;
     title: string;
     poster_path?: string | null;
+    backdrop_path?: string | null;
     reason?: string;
+    matchKind?: MatchKind;
 }
 
 export const MAX_SESSION_RECOMMENDATIONS = 90;
@@ -22,6 +35,8 @@ export interface RecommendationResult {
     notice?: string;
     nextCursor?: number | null;
     hasMore?: boolean;
+    diagnostics?: RecommendationDiagnostics;
+    degraded?: boolean;
 }
 
 type Cache = {
@@ -58,7 +73,7 @@ export function recommendationFingerprint(preferences?: Preferences) {
 }
 
 const updateCache = (uid: string, update: (cache: Cache) => Cache) =>
-    updateLocalRecord<Cache>(`@cineshelf/v1/recommendations/${uid}`, async () => ({}), update);
+    updateLocalRecord<Cache>(`@cineshelf/v2/recommendations/${uid}`, async () => ({}), update);
 
 export async function readRecommendations(uid: string) {
     return (await updateCache(uid, cache => cache)).result;
@@ -122,8 +137,9 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
     const promise = (async () => {
         const saved = await updateCache(uid, cache => cache);
         if (signal.aborted) return;
+        const isDegradedCache = Boolean(saved.result?.degraded || saved.result?.diagnostics?.fallbackUsed);
         if (!refresh && saved.result?.fingerprint === id && saved.pending?.id !== id &&
-            Date.now() - saved.result.savedAt < ttl) return saved.result;
+            Date.now() - saved.result.savedAt < (isDegradedCache ? 30_000 : ttl)) return saved.result;
         if (!preferences && uid.startsWith('guest_')) return saved.result;
         if (!refresh && saved.pending?.id === id && (saved.pending.retryAt ?? 0) > Date.now()) {
             throw new Error('Recommendation retry delayed');
@@ -153,6 +169,10 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
         const notice = typeof response?.notice === 'string' ? response.notice : undefined;
         const nextCursor = typeof response?.nextCursor === 'number' ? response.nextCursor : null;
         const hasMore = Boolean(response?.hasMore && nextCursor && items.length < MAX_SESSION_RECOMMENDATIONS);
+        const diagnostics = response?.diagnostics && typeof response.diagnostics === 'object'
+            ? (response.diagnostics as RecommendationDiagnostics)
+            : undefined;
+        const degraded = Boolean(diagnostics?.fallbackUsed || preferences?.lastParsedConstraints?.fallback);
         const result: RecommendationResult = {
             fingerprint: id,
             items,
@@ -160,9 +180,12 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
             savedAt: Date.now(),
             nextCursor,
             hasMore,
+            ...(diagnostics ? { diagnostics } : {}),
+            ...(degraded ? { degraded } : {}),
         };
         await updateCache(uid, cache => {
             if (signal.aborted || cache.pending?.id !== id) return cache;
+            if (degraded) return {};
             return { result: !items.length && !notice && cache.result?.items.length ? cache.result : result };
         });
         return !items.length && !notice && saved.result?.items.length

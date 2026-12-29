@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
 import React from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AmbientBackdropGlow, OpticalLightSweep } from '../components/ObsidianEffects';
+import { AmbientLightSpill } from '../components/ObsidianEffects';
 import { ObsidianPressable, obsidian } from '../components/ObsidianUI';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
@@ -32,21 +33,21 @@ export default function AuthScreen() {
         }
     };
 
-    const scrimWeb: ViewStyle | undefined = Platform.OS === 'web'
-        ? ({ backgroundImage: `linear-gradient(180deg, transparent 20%, ${colors.background} 100%)` } as unknown as ViewStyle)
-        : undefined;
-
     return (
         <ScrollView
             style={{ backgroundColor: colors.background }}
             contentContainerStyle={[styles.container, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 24 }]}
         >
-            <AmbientBackdropGlow height={260} />
+            <AmbientLightSpill height={260} />
             <View style={styles.content}>
                 <View style={[styles.art, { borderColor: colors.border }]}>
                     <Image source={require('../assets/images/prism-coast.jpg')} style={StyleSheet.absoluteFill} contentFit="cover" />
-                    <View pointerEvents="none" style={[StyleSheet.absoluteFill, scrimWeb, Platform.OS !== 'web' && { backgroundColor: 'rgba(8,9,12,0.34)' }]} />
-                    <OpticalLightSweep opacityScale={0.75} />
+                    <LinearGradient
+                        pointerEvents="none"
+                        colors={['rgba(8,9,12,0.12)', 'rgba(8,9,12,0.34)', colors.background]}
+                        locations={[0.15, 0.55, 1]}
+                        style={StyleSheet.absoluteFill}
+                    />
                     <View style={styles.lockupOverlay}>
                         <Image source={require('../assets/images/cineshelf-icon.png')} style={styles.appIcon} contentFit="cover" />
                         <Text style={styles.brandWordmark}>CineShelf</Text>
@@ -111,6 +112,7 @@ const styles = StyleSheet.create({
         aspectRatio: 16 / 10,
         marginBottom: 22,
         borderRadius: obsidian.radiusLg,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         overflow: 'hidden',
         justifyContent: 'flex-end',
@@ -125,6 +127,7 @@ const styles = StyleSheet.create({
         width: 38,
         height: 38,
         borderRadius: 9,
+        borderCurve: 'continuous',
     },
     brandWordmark: {
         color: '#F5F6F8',
@@ -156,6 +159,7 @@ const styles = StyleSheet.create({
         minHeight: 48,
         paddingHorizontal: 16,
         borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         width: '100%',
         justifyContent: 'center',

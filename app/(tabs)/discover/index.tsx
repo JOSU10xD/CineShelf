@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -10,12 +11,10 @@ import {
     StyleSheet,
     Text,
     View,
-    ViewStyle,
     useWindowDimensions,
 } from 'react-native';
 import Animated, {
     Extrapolation,
-    FadeIn,
     interpolate,
     useAnimatedScrollHandler,
     useAnimatedStyle,
@@ -24,15 +23,19 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ImageWithFallback } from '../../../components/ImageWithFallback';
-import { AmbientBackdropGlow, OpticalLightSweep } from '../../../components/ObsidianEffects';
 import {
-    ObsidianBrandLockup,
+    AmbientLightSpill,
+    CinematicMatchCut,
+    FilmGateReveal,
+    KineticTypography,
+} from '../../../components/ObsidianEffects';
+import {
     ObsidianPressable,
+    SpineMorphButton,
     obsidian,
     useRailClearance,
 } from '../../../components/ObsidianUI';
 import { useApp } from '../../../contexts/AppContext';
-import { useDrawer } from '../../../contexts/DrawerContext';
 import { useProfile } from '../../../contexts/ProfileContext';
 import { Theme, useTheme } from '../../../contexts/ThemeContext';
 import { useAuth } from '../../../hooks/useAuth';
@@ -89,7 +92,6 @@ const PosterCard = memo(function PosterCard({
 export default function DiscoverScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { openDrawer } = useDrawer();
     const { user } = useAuth();
     const { watchlist } = useApp();
     const { profile, loading: profileLoading } = useProfile();
@@ -119,6 +121,7 @@ export default function DiscoverScreen() {
         notice?: string;
         hasMore?: boolean;
         nextCursor?: number | null;
+        degraded?: boolean;
     }>({ items: empty });
     const [loading, setLoading] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -145,7 +148,11 @@ export default function DiscoverScreen() {
         const earlier: Recommendation[] = [];
         const later: Recommendation[] = [];
         for (const item of visible.items) {
-            (saved.has(itemKey(item)) && item.reason !== 'Title verified on TMDb' ? later : earlier).push(item);
+            const pinnedMatch = item.matchKind === 'verified_title' ||
+                item.matchKind === 'strongest_plot_match' ||
+                item.matchKind === 'possible_plot_match' ||
+                item.reason === 'Title verified on TMDb';
+            (saved.has(itemKey(item)) && !pinnedMatch ? later : earlier).push(item);
         }
         return [...earlier, ...later];
     }, [visible.items, watchlist]);
@@ -222,12 +229,18 @@ export default function DiscoverScreen() {
     const duo = filtered.slice(1, 3);
     const gridItems = filtered.slice(lead ? (duo.length === 2 ? 3 : 1) : 0);
     const { colors } = theme;
-
-    const heroScrimWeb: ViewStyle | undefined = Platform.OS === 'web'
-        ? ({
-            backgroundImage: `linear-gradient(180deg, rgba(8,9,12,0.52) 0%, rgba(8,9,12,0.08) 36%, ${colors.background}E6 78%, ${colors.background} 100%)`,
-        } as unknown as ViewStyle)
-        : undefined;
+    const isBestMatch = lead?.matchKind === 'strongest_plot_match' || lead?.matchKind === 'verified_title';
+    const heroArtPath = lead?.backdrop_path || lead?.poster_path;
+    const heroEyebrow = isBestMatch
+        ? `BEST MATCH · ${lead?.media_type === 'tv' ? 'SERIES' : 'FILM'}`
+        : lead?.matchKind === 'possible_plot_match'
+            ? `POSSIBLE MATCH · ${lead?.media_type === 'tv' ? 'SERIES' : 'FILM'}`
+            : `SPOTLIGHT · ${lead?.media_type === 'tv' ? 'SERIES' : 'FILM'}`;
+    const duoTitle = isBestMatch
+        ? 'Related Picks'
+        : profile?.preferences?.mode === 'ai'
+            ? 'Because of Your Taste'
+            : 'Evening Double Feature';
 
     return (
         <Animated.FlatList
@@ -256,63 +269,44 @@ export default function DiscoverScreen() {
                             onPress={() => open(lead)}
                             style={styles.heroBox}
                         >
-                            <AmbientBackdropGlow height={HERO_HEIGHT} />
-                            <Animated.View style={[StyleSheet.absoluteFill, heroParallaxStyle]}>
-                                <ImageWithFallback
-                                    type="backdrop"
-                                    source={{ uri: lead.poster_path ? `https://image.tmdb.org/t/p/w780${lead.poster_path}` : '' }}
-                                    style={StyleSheet.absoluteFill}
-                                />
-                            </Animated.View>
-                            <OpticalLightSweep triggerKey={lead.id} opacityScale={0.65} />
-                            {Platform.OS === 'web' ? (
-                                <View pointerEvents="none" style={[StyleSheet.absoluteFill, heroScrimWeb]} />
-                            ) : (
-                                <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                                    <View style={{ flex: 0.9, backgroundColor: 'rgba(8,9,12,0.44)' }} />
-                                    <View style={{ flex: 1.2, backgroundColor: 'rgba(8,9,12,0.06)' }} />
-                                    <View style={{ flex: 0.9, backgroundColor: colors.background, opacity: 0.65 }} />
-                                    <View style={{ flex: 1.1, backgroundColor: colors.background, opacity: 0.98 }} />
-                                </View>
-                            )}
+                            <AmbientLightSpill seed={heroArtPath || lead.id} height={HERO_HEIGHT} />
+                            <CinematicMatchCut cutKey={`${lead.media_type}:${lead.id}`} style={StyleSheet.absoluteFill}>
+                                <Animated.View style={[StyleSheet.absoluteFill, heroParallaxStyle]}>
+                                    <ImageWithFallback
+                                        type="backdrop"
+                                        source={{ uri: heroArtPath ? `https://image.tmdb.org/t/p/w780${heroArtPath}` : '' }}
+                                        style={StyleSheet.absoluteFill}
+                                    />
+                                </Animated.View>
+                            </CinematicMatchCut>
+                            <LinearGradient
+                                pointerEvents="none"
+                                colors={['rgba(8,9,12,0.52)', 'rgba(8,9,12,0.06)', `${colors.background}E6`, colors.background]}
+                                locations={[0, 0.36, 0.78, 1]}
+                                style={StyleSheet.absoluteFill}
+                            />
                             <View style={[styles.heroTopBar, { paddingTop: insets.top + 8 }]}>
-                                <View style={styles.brandScrimPill}>
-                                    <ObsidianBrandLockup lightOverride />
+                                <View style={styles.spineBadge}>
+                                    <SpineMorphButton lightOverride />
                                 </View>
-                                <Pressable
-                                    onPress={e => { e.stopPropagation?.(); openDrawer(); }}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Open navigation"
-                                    style={[styles.menuBtn, { borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(14,15,20,0.68)' }]}
-                                >
-                                    <Ionicons name="menu-outline" size={20} color="#F5F6F8" />
-                                </Pressable>
                             </View>
-                            <View style={styles.heroCaption}>
-                                <Text style={[styles.heroEyebrow, { color: 'rgba(245,246,248,0.72)' }]}>
-                                    CURATED SELECTION · {lead.media_type === 'tv' ? 'SERIES' : 'FILM'}
+                            <KineticTypography triggerKey={`${lead.media_type}:${lead.id}`} style={styles.heroCaption}>
+                                <Text style={[styles.heroEyebrow, { color: 'rgba(245,246,248,0.78)' }]}>
+                                    {heroEyebrow}
                                 </Text>
                                 <Text numberOfLines={2} style={[styles.heroTitle, { color: '#F5F6F8' }]}>
                                     {lead.title}
                                 </Text>
                                 {!!lead.reason && (
-                                    <Text numberOfLines={2} style={[styles.heroReason, { color: 'rgba(245,246,248,0.78)' }]}>
+                                    <Text numberOfLines={2} style={[styles.heroReason, { color: 'rgba(245,246,248,0.82)' }]}>
                                         {lead.reason}
                                     </Text>
                                 )}
-                            </View>
+                            </KineticTypography>
                         </Pressable>
                     ) : (
                         <View style={[styles.compactTopBar, { paddingTop: insets.top + 10 }]}>
-                            <ObsidianBrandLockup />
-                            <Pressable
-                                onPress={openDrawer}
-                                accessibilityRole="button"
-                                accessibilityLabel="Open navigation"
-                                style={[styles.menuBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
-                            >
-                                <Ionicons name="menu-outline" size={20} color={colors.text} />
-                            </Pressable>
+                            <SpineMorphButton />
                         </View>
                     )}
 
@@ -356,45 +350,48 @@ export default function DiscoverScreen() {
                     </View>
 
                     {duo.length === 2 && (
-                        <Animated.View entering={reducedMotion ? undefined : FadeIn.duration(220)} style={styles.sectionBlock}>
+                        <FilmGateReveal triggerKey={duo.map(itemKey).join(',')} style={styles.sectionBlock}>
                             <View style={styles.sectionHead}>
                                 <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>
-                                    Evening Double Feature
+                                    {duoTitle}
                                 </Text>
                             </View>
                             <View style={styles.duoRow}>
-                                {duo.map(item => (
-                                    <ObsidianPressable
-                                        key={itemKey(item)}
-                                        onPress={() => open(item)}
-                                        accessibilityLabel={item.title}
-                                        containerStyle={styles.duoFlex}
-                                        style={[
-                                            styles.duoCard,
-                                            {
-                                                backgroundColor: colors.card,
-                                                borderColor: colors.border,
-                                            },
-                                        ]}
-                                    >
-                                        <ImageWithFallback
-                                            type="backdrop"
-                                            source={{ uri: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : '' }}
-                                            style={styles.duoImage}
-                                        />
-                                        <View style={[styles.duoRim, { backgroundColor: colors.rim }]} pointerEvents="none" />
-                                        <View style={styles.duoBody}>
-                                            <Text numberOfLines={1} style={[styles.duoTitle, { color: colors.text }]}>
-                                                {item.title}
-                                            </Text>
-                                            <Text numberOfLines={1} style={[styles.duoSub, { color: colors.secondary }]}>
-                                                {item.media_type === 'tv' ? 'Series' : 'Film'}
-                                            </Text>
-                                        </View>
-                                    </ObsidianPressable>
-                                ))}
+                                {duo.map(item => {
+                                    const duoArt = item.backdrop_path || item.poster_path;
+                                    return (
+                                        <ObsidianPressable
+                                            key={itemKey(item)}
+                                            onPress={() => open(item)}
+                                            accessibilityLabel={item.title}
+                                            containerStyle={styles.duoFlex}
+                                            style={[
+                                                styles.duoCard,
+                                                {
+                                                    backgroundColor: colors.card,
+                                                    borderColor: colors.border,
+                                                },
+                                            ]}
+                                        >
+                                            <ImageWithFallback
+                                                type="backdrop"
+                                                source={{ uri: duoArt ? `https://image.tmdb.org/t/p/w500${duoArt}` : '' }}
+                                                style={styles.duoImage}
+                                            />
+                                            <View style={[styles.duoRim, { backgroundColor: colors.rim }]} pointerEvents="none" />
+                                            <View style={styles.duoBody}>
+                                                <Text numberOfLines={1} style={[styles.duoTitle, { color: colors.text }]}>
+                                                    {item.title}
+                                                </Text>
+                                                <Text numberOfLines={1} style={[styles.duoSub, { color: colors.secondary }]}>
+                                                    {item.media_type === 'tv' ? 'Series' : 'Film'}
+                                                </Text>
+                                            </View>
+                                        </ObsidianPressable>
+                                    );
+                                })}
                             </View>
-                        </Animated.View>
+                        </FilmGateReveal>
                     )}
 
                     {gridItems.length > 0 && (
@@ -409,9 +406,19 @@ export default function DiscoverScreen() {
                     )}
 
                     {!!visible.notice && (
-                        <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.secondary }]}>
-                            {visible.notice}
-                        </Text>
+                        <View style={styles.noticeRow}>
+                            <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.secondary, flex: 1 }]}>
+                                {visible.notice}
+                            </Text>
+                            {visible.degraded && (
+                                <ObsidianPressable
+                                    onPress={refresh}
+                                    style={[styles.retryPill, { borderColor: colors.border, backgroundColor: colors.card }]}
+                                >
+                                    <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>Retry Identification</Text>
+                                </ObsidianPressable>
+                            )}
+                        </View>
                     )}
                 </View>
             }
@@ -500,20 +507,19 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         zIndex: 4,
     },
-    brandScrimPill: {
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 10,
+    spineBadge: {
+        borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(8, 9, 12, 0.56)',
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
+        borderColor: 'rgba(255, 255, 255, 0.16)',
     },
     compactTopBar: {
         paddingHorizontal: obsidian.gutter,
         paddingBottom: 12,
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
+        justifyContent: 'flex-start',
     },
     menuBtn: {
         width: 44,
@@ -613,6 +619,7 @@ const styles = StyleSheet.create({
     },
     duoCard: {
         borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         overflow: 'hidden',
     },
@@ -648,7 +655,8 @@ const styles = StyleSheet.create({
         marginBottom: 18,
     },
     posterWrap: {
-        borderRadius: obsidian.radiusSm,
+        borderRadius: obsidian.radiusPoster,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         overflow: 'hidden',
     },
@@ -667,9 +675,14 @@ const styles = StyleSheet.create({
         fontSize: 11.5,
         marginTop: 2,
     },
-    notice: {
+    noticeRow: {
         paddingHorizontal: obsidian.gutter,
         marginTop: 8,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+    },
+    notice: {
         fontSize: 13,
         lineHeight: 18,
     },
@@ -694,7 +707,8 @@ const styles = StyleSheet.create({
     retryPill: {
         paddingHorizontal: 12,
         paddingVertical: 6,
-        borderRadius: 6,
+        borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
     },
     tuneFooter: {
@@ -702,6 +716,7 @@ const styles = StyleSheet.create({
         marginTop: 6,
         minHeight: 44,
         borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         flexDirection: 'row',
         alignItems: 'center',

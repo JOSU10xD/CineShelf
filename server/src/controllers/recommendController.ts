@@ -5,7 +5,7 @@ import { db } from '../services/firebaseService';
 import { checkModeration } from '../services/moderationService';
 import { generateRecommendations } from '../services/recommendations';
 import { requestUser } from '../services/requestAuth';
-import { ParsedConstraints, tasteSchema } from '../services/taste/types';
+import { ParsedConstraints, TasteDiagnostics, tasteSchema } from '../services/taste/types';
 
 const preferencesSchema = z.object({
     manualGenres: z.array(z.number().int().positive()).max(24).optional(),
@@ -20,7 +20,10 @@ const requestSchema = z.object({
     preferences: preferencesSchema.optional(),
 });
 type Payload = Awaited<ReturnType<typeof generateRecommendations>> & {
-    createdAt: string; mode: 'ai' | 'manual'; constraints: ParsedConstraints;
+    createdAt: string;
+    mode: 'ai' | 'manual';
+    constraints: ParsedConstraints;
+    diagnostics?: TasteDiagnostics;
 };
 const inflight = new Map<string, Promise<Payload>>();
 const recent = new NodeCache({ stdTTL: 900, maxKeys: 120, useClones: false });
@@ -68,7 +71,7 @@ export async function recommend(req: Request, res: Response) {
         }
         const fingerprint = JSON.stringify([uid, mode, constraints, page]);
         const refresh = !!(forceRefresh || randomize);
-        const cached = refresh ? undefined : recent.get<Payload>(fingerprint);
+        const cached = refresh || constraints.fallback ? undefined : recent.get<Payload>(fingerprint);
         if (cached) {
             res.json(cached);
             return;
@@ -82,9 +85,17 @@ export async function recommend(req: Request, res: Response) {
             }
             const createdAt = new Date().toISOString();
             generation = generateRecommendations(constraints, refresh, undefined, page).then(result => {
-                const payload = { ...result, createdAt, mode, constraints };
-                if (recent.keys().length >= 120) recent.del(recent.keys()[0]);
-                recent.set(fingerprint, payload);
+                const payload: Payload = {
+                    ...result,
+                    createdAt,
+                    mode,
+                    constraints,
+                    ...(constraints.diagnostics ? { diagnostics: constraints.diagnostics } : {}),
+                };
+                if (!constraints.fallback) {
+                    if (recent.keys().length >= 120) recent.del(recent.keys()[0]);
+                    recent.set(fingerprint, payload);
+                }
                 return payload;
             });
             inflight.set(fingerprint, generation);

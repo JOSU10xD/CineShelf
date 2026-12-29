@@ -186,6 +186,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         height: obsidian.railHeight,
         borderRadius: obsidian.railRadius,
+        borderCurve: 'continuous',
         padding: 4,
         zIndex: 20,
         shadowColor: '#000',
@@ -200,6 +201,7 @@ const styles = StyleSheet.create({
         top: 4,
         bottom: 4,
         borderRadius: 12,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
     },
     tab: {

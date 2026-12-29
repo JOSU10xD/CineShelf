@@ -2,12 +2,11 @@ import React from 'react';
 import { Platform, StyleSheet, View, ViewProps, ViewStyle } from 'react-native';
 import { useTheme } from '../contexts/ThemeContext';
 import { NativeGlass } from './NativeGlass';
-import { OpticalLightSweep } from './ObsidianEffects';
+import { obsidian } from './ObsidianUI';
 
 export function GlassSurface({
     style,
     children,
-    sweep = false,
     ...props
 }: ViewProps & { sweep?: boolean }) {
     const { theme, effectMode, reducedTransparency } = useTheme();
@@ -43,7 +42,6 @@ export function GlassSurface({
         >
             {!solid && <NativeGlass enhanced={enhanced} dark={theme.dark} tint={theme.colors.card} />}
             {!solid && <View pointerEvents="none" style={[styles.specularRim, { backgroundColor: theme.colors.rim }]} />}
-            {sweep && !solid && <OpticalLightSweep opacityScale={0.85} />}
             {children}
         </View>
     );
@@ -51,7 +49,8 @@ export function GlassSurface({
 
 const styles = StyleSheet.create({
     surface: {
-        borderRadius: 12,
+        borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         overflow: 'hidden',
         borderWidth: StyleSheet.hairlineWidth,
     },

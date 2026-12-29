@@ -179,8 +179,8 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
             if (tasteMode === 'manual') {
                 preferences = { mode: 'manual', manualGenres: selectedGenres, manualMoods: selectedMoods };
             } else {
-                setStage('Reading your request?');
-                const constraints = parsedConstraints?.input === text && !parsedConstraints?.needsConfirmation
+                setStage('Reading your request...');
+                const constraints = parsedConstraints?.input === text && !parsedConstraints?.needsConfirmation && !parsedConstraints?.fallback
                     ? parsedConstraints
                     : await recommendationApi.interpretTaste(user.uid, text, request.signal);
                 if (request.signal.aborted) return;
@@ -192,14 +192,14 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                 setParsedConstraints(constraints);
                 preferences = { mode: 'ai', lastParsedConstraints: constraints, tasteText: text };
             }
-            setStage('Saving your taste?');
+            setStage('Saving your taste...');
             await saveUserProfile({
                 uid: user.uid,
                 preferences,
                 ...(tasteMode === 'ai' ? { aiPromptHistory: [text, ...(profile?.aiPromptHistory ?? []).filter(value => value !== text)].slice(0, 10) } : {}),
             });
             if (request.signal.aborted) return;
-            setStage('Finding titles on TMDb?');
+            setStage('Finding titles on TMDb...');
             try {
                 await loadRecommendations(user.uid, preferences, true);
             } catch {

@@ -9,7 +9,7 @@ import { EffectMode, ThemeKey, themes, useTheme } from '../contexts/ThemeContext
 import { useAuth } from '../hooks/useAuth';
 import { readGuestWatchlist } from '../hooks/useWatchlist';
 import { makeWatchlistBackup, readWatchlistBackup } from '../services/watchlistModel';
-import { AmbientBackdropGlow, OpticalLightSweep } from './ObsidianEffects';
+import { AmbientLightSpill } from './ObsidianEffects';
 import { ObsidianButton, ObsidianHeader, ObsidianPressable, obsidian, useRailClearance } from './ObsidianUI';
 
 const themeMeta: { key: ThemeKey; label: string; subtitle: string }[] = [
@@ -72,8 +72,7 @@ export function SettingsScreen({ inTab = false }: { inTab?: boolean }) {
                 <ObsidianHeader title="Appearance" subtitle="CineShelf settings" />
 
                 <View style={[styles.preview, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                    <AmbientBackdropGlow height={140} />
-                    <OpticalLightSweep triggerKey={theme.key} opacityScale={0.7} />
+                    <AmbientLightSpill seed={theme.key} height={140} />
                     <View pointerEvents="none" style={[styles.topRim, { backgroundColor: colors.rim }]} />
                     <View style={styles.previewBrandRow}>
                         <Image source={require('../assets/images/cineshelf-icon.png')} style={styles.previewIcon} contentFit="cover" />

@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import type { ComponentProps } from 'react';
 import React, { useEffect } from 'react';
 import { Platform, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import Animated, {
+    interpolate,
     useAnimatedStyle,
     useSharedValue,
     withSequence,
@@ -10,14 +12,16 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useDrawer } from '../contexts/DrawerContext';
 import { useTheme } from '../contexts/ThemeContext';
 
 export const obsidian = {
     gutter: 20,
-    radiusSm: 6,
-    radiusMd: 8,
-    radiusLg: 12,
-    railRadius: 16,
+    radiusSm: 8,
+    radiusPoster: 9,
+    radiusMd: 11,
+    radiusLg: 16,
+    railRadius: 18,
     railHeight: 58,
     railLift: 12,
     clearance: 28,
@@ -55,12 +59,12 @@ export function BottomScrim() {
     }
 
     return (
-        <View pointerEvents="none" style={[styles.scrimBase, { height }]}>
-            <View style={{ flex: 1.2, backgroundColor: bg, opacity: 0.0 }} />
-            <View style={{ flex: 1, backgroundColor: bg, opacity: 0.45 }} />
-            <View style={{ flex: 1, backgroundColor: bg, opacity: 0.82 }} />
-            <View style={{ flex: 1.3, backgroundColor: bg, opacity: 0.98 }} />
-        </View>
+        <LinearGradient
+            pointerEvents="none"
+            colors={[`${bg}00`, `${bg}B8`, bg]}
+            locations={[0, 0.52, 1]}
+            style={[styles.scrimBase, { height }]}
+        />
     );
 }
 
@@ -283,6 +287,88 @@ export function CuratedSpineMark({ size = 26, color, badge = true }: { size?: nu
     );
 }
 
+export function SpineMorphButton({ lightOverride = false }: { lightOverride?: boolean }) {
+    const { isOpen, toggleDrawer, drawerProgress } = useDrawer();
+    const { theme: { colors }, reducedMotion } = useTheme();
+    const ink = lightOverride ? '#F5F6F8' : colors.text;
+    const cutout = lightOverride ? 'rgba(11,12,16,0.85)' : colors.background;
+
+    const leftSpineStyle = useAnimatedStyle(() => {
+        const p = drawerProgress.value;
+        return {
+            transform: [
+                { translateX: interpolate(p, [0, 1], [0, 5.6]) },
+                { rotate: `${interpolate(p, [0, 1], [0, 45])}deg` },
+                { scaleY: interpolate(p, [0, 1], [1, 1.2]) },
+            ],
+        };
+    });
+
+    const centerSpineStyle = useAnimatedStyle(() => {
+        const p = drawerProgress.value;
+        return {
+            opacity: interpolate(p, [0, 0.55], [1, 0]),
+            transform: [
+                { rotate: `${interpolate(p, [0, 1], [-9, 0])}deg` },
+                { translateY: interpolate(p, [0, 1], [-0.3, 2]) },
+                { scaleY: interpolate(p, [0, 0.6], [1, 0.15]) },
+            ],
+        };
+    });
+
+    const rightSpineStyle = useAnimatedStyle(() => {
+        const p = drawerProgress.value;
+        return {
+            transform: [
+                { translateX: interpolate(p, [0, 1], [0, -5.6]) },
+                { rotate: `${interpolate(p, [0, 1], [0, -45])}deg` },
+                { scaleY: interpolate(p, [0, 1], [1, 1.2]) },
+            ],
+        };
+    });
+
+    const shelfStyle = useAnimatedStyle(() => {
+        const p = drawerProgress.value;
+        return {
+            opacity: interpolate(p, [0, 0.5], [1, 0]),
+            transform: [{ scaleX: interpolate(p, [0, 0.6], [1, 0.2]) }],
+        };
+    });
+
+    const notchStyle = useAnimatedStyle(() => ({
+        opacity: interpolate(drawerProgress.value, [0, 0.4], [0.9, 0]),
+    }));
+
+    return (
+        <ObsidianPressable
+            onPress={toggleDrawer}
+            accessibilityRole="button"
+            accessibilityLabel={isOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            accessibilityState={{ selected: isOpen }}
+            scaleTo={reducedMotion ? 1 : 0.94}
+            style={styles.spineMorphTouch}
+        >
+            <View style={{ transform: [{ scale: 1.15 }], alignItems: 'center' }}>
+                <View style={styles.spinesRow}>
+                    <Animated.View style={[styles.spine, { backgroundColor: ink }, leftSpineStyle]}>
+                        <Animated.View style={[styles.spineNotchTop, { backgroundColor: cutout }, notchStyle]} />
+                        <Animated.View style={[styles.spineNotchBottom, { backgroundColor: cutout }, notchStyle]} />
+                    </Animated.View>
+                    <Animated.View style={[styles.spine, { backgroundColor: ink }, centerSpineStyle]}>
+                        <Animated.View style={[styles.spineNotchTop, { backgroundColor: cutout }, notchStyle]} />
+                        <Animated.View style={[styles.spineNotchBottom, { backgroundColor: cutout }, notchStyle]} />
+                    </Animated.View>
+                    <Animated.View style={[styles.spine, { backgroundColor: ink }, rightSpineStyle]}>
+                        <Animated.View style={[styles.spineNotchTop, { backgroundColor: cutout }, notchStyle]} />
+                        <Animated.View style={[styles.spineNotchBottom, { backgroundColor: cutout }, notchStyle]} />
+                    </Animated.View>
+                </View>
+                <Animated.View style={[styles.shelfLine, { backgroundColor: ink }, shelfStyle]} />
+            </View>
+        </ObsidianPressable>
+    );
+}
+
 export function ObsidianBrandLockup({ lightOverride = false }: { lightOverride?: boolean }) {
     const { theme: { colors } } = useTheme();
     const ink = lightOverride ? '#F5F6F8' : colors.text;
@@ -329,10 +415,19 @@ const styles = StyleSheet.create({
     },
     pressSheen: {
         ...StyleSheet.absoluteFillObject,
-        borderRadius: 8,
+        borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
         borderTopWidth: 1,
         borderTopColor: 'rgba(255,255,255,0.28)',
         backgroundColor: 'rgba(255,255,255,0.03)',
+    },
+    spineMorphTouch: {
+        minWidth: 44,
+        minHeight: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
     },
     headerWrap: {
         flexDirection: 'row',
@@ -361,6 +456,7 @@ const styles = StyleSheet.create({
         paddingHorizontal: 14,
         paddingVertical: 10,
         borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         alignItems: 'center',
         justifyContent: 'center',
@@ -377,6 +473,7 @@ const styles = StyleSheet.create({
         minWidth: 44,
         minHeight: 44,
         borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         alignItems: 'center',
         justifyContent: 'center',
@@ -386,6 +483,7 @@ const styles = StyleSheet.create({
         minWidth: 44,
         paddingHorizontal: 10,
         borderRadius: obsidian.radiusSm,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         flexDirection: 'row',
         alignItems: 'center',

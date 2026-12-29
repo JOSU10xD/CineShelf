@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useSegments } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
     Extrapolation,
     FadeIn,
@@ -18,7 +19,7 @@ import { detailsAreFresh, tmdbService, titleSummary } from '../services/tmdb';
 import type { TMDBMovie, TMDBSearchResult } from '../types/tmdb';
 import { GlassSurface } from './GlassSurface';
 import { ImageWithFallback } from './ImageWithFallback';
-import { AmbientBackdropGlow, OpticalLightSweep } from './ObsidianEffects';
+import { AmbientLightSpill, CinematicMatchCut, KineticTypography } from './ObsidianEffects';
 import { ObsidianButton, ObsidianPressable, obsidian, useRailClearance } from './ObsidianUI';
 import { TitleGallery } from './TitleGallery';
 
@@ -146,12 +147,6 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
 
     const backLabel = tab && tab !== 'title' ? tab : 'Back';
 
-    const heroScrimWeb: ViewStyle | undefined = Platform.OS === 'web'
-        ? ({
-            backgroundImage: `linear-gradient(180deg, rgba(8,9,12,0.5) 0%, rgba(8,9,12,0.08) 40%, ${colors.background} 100%)`,
-        } as unknown as ViewStyle)
-        : undefined;
-
     return (
         <View style={{ flex: 1, backgroundColor: colors.background }}>
             <Animated.ScrollView
@@ -162,24 +157,22 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
             >
                 {summary ? (
                     <View style={styles.heroWrap}>
-                        <AmbientBackdropGlow height={HERO_HEIGHT} />
-                        <Animated.View style={[StyleSheet.absoluteFill, heroAnimatedStyle]}>
-                            <ImageWithFallback
-                                type="backdrop"
-                                source={{ uri: hero ? cdn + (movie?.backdrop_path ? 'w780' : 'w342') + hero : '' }}
-                                style={StyleSheet.absoluteFill}
-                            />
-                        </Animated.View>
-                        <OpticalLightSweep triggerKey={`${mediaType}:${movieId}`} opacityScale={0.6} />
-                        {Platform.OS === 'web' ? (
-                            <View pointerEvents="none" style={[StyleSheet.absoluteFill, heroScrimWeb]} />
-                        ) : (
-                            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                                <View style={{ flex: 0.8, backgroundColor: 'rgba(8,9,12,0.44)' }} />
-                                <View style={{ flex: 1.2, backgroundColor: 'rgba(8,9,12,0.05)' }} />
-                                <View style={{ flex: 1.0, backgroundColor: colors.background, opacity: 0.96 }} />
-                            </View>
-                        )}
+                        <AmbientLightSpill seed={`${mediaType}:${movieId}`} height={HERO_HEIGHT} />
+                        <CinematicMatchCut cutKey={`${mediaType}:${movieId}`} style={StyleSheet.absoluteFill}>
+                            <Animated.View style={[StyleSheet.absoluteFill, heroAnimatedStyle]}>
+                                <ImageWithFallback
+                                    type="backdrop"
+                                    source={{ uri: hero ? cdn + (movie?.backdrop_path ? 'w780' : 'w342') + hero : '' }}
+                                    style={StyleSheet.absoluteFill}
+                                />
+                            </Animated.View>
+                        </CinematicMatchCut>
+                        <LinearGradient
+                            pointerEvents="none"
+                            colors={['rgba(8,9,12,0.48)', 'rgba(8,9,12,0.04)', colors.background]}
+                            locations={[0, 0.42, 1]}
+                            style={StyleSheet.absoluteFill}
+                        />
                     </View>
                 ) : (
                     <View style={{ height: insets.top + 56 }} />
@@ -188,13 +181,15 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
                 <View style={styles.body}>
                     {summary && (
                         <>
-                            <Text style={[styles.eyebrow, { color: colors.secondary }]}>
-                                {mediaType === 'tv' ? 'SERIES' : 'CINEMA'}
-                            </Text>
-                            <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-                                {title}
-                            </Text>
-                            {!!facts && <Text style={[styles.facts, { color: colors.secondary }]}>{facts}</Text>}
+                            <KineticTypography triggerKey={`${mediaType}:${movieId}`}>
+                                <Text style={[styles.eyebrow, { color: colors.secondary }]}>
+                                    {mediaType === 'tv' ? 'SERIES' : 'CINEMA'}
+                                </Text>
+                                <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+                                    {title}
+                                </Text>
+                                {!!facts && <Text style={[styles.facts, { color: colors.secondary }]}>{facts}</Text>}
+                            </KineticTypography>
 
                             <View style={styles.actions}>
                                 <ObsidianButton

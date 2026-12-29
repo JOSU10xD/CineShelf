@@ -27,10 +27,10 @@ import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
 import { GlassSurface } from './GlassSurface';
 import { ObsidianAvatar } from './ObsidianAvatars';
-import { ObsidianBrandLockup, obsidian } from './ObsidianUI';
+import { ObsidianBrandLockup } from './ObsidianUI';
 
 export const Drawer = () => {
-    const { isOpen, closeDrawer } = useDrawer();
+    const { isOpen, closeDrawer, drawerProgress } = useDrawer();
     const { theme, reducedMotion } = useTheme();
     const { colors } = theme;
     const insets = useSafeAreaInsets();
@@ -41,8 +41,8 @@ export const Drawer = () => {
     const { profile } = useUserProfile(user?.uid);
     const { watchlist } = useApp();
 
-    // Right-aligned drawer slides in from +width -> 0
-    const translateX = useSharedValue(width);
+    // Left-aligned drawer slides in from -width -> 0
+    const translateX = useSharedValue(-width);
     const backdropOpacity = useSharedValue(0);
     const zIndex = useSharedValue(-1);
     const opened = useSharedValue(false);
@@ -51,15 +51,17 @@ export const Drawer = () => {
         opened.value = isOpen;
         if (isOpen) {
             zIndex.value = 1000;
-            translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
-            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 200 });
+            translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
+            drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
+            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 240 });
         } else {
-            translateX.value = withTiming(width, { duration: reducedMotion ? 0 : 210 }, finished => {
+            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 230 }, finished => {
                 if (finished) zIndex.value = -1;
             });
-            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 190 });
+            drawerProgress.value = withTiming(0, { duration: reducedMotion ? 0 : 230 });
+            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 210 });
         }
-    }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened]);
+    }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened, drawerProgress]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -95,26 +97,31 @@ export const Drawer = () => {
         }
     };
 
-    // Interactive swipe-right to dismiss
+    // Interactive swipe-left to dismiss
     const swipeClose = Gesture.Pan()
         .enabled(isOpen)
-        .activeOffsetX(14)
+        .activeOffsetX(-14)
         .failOffsetY([-16, 16])
         .onUpdate(event => {
-            translateX.value = Math.max(0, Math.min(width, event.translationX));
-            backdropOpacity.value = Math.max(0, 0.62 * (1 - translateX.value / width));
+            const nextX = Math.max(-width, Math.min(0, event.translationX));
+            translateX.value = nextX;
+            const progress = Math.max(0, Math.min(1, 1 + nextX / width));
+            drawerProgress.value = progress;
+            backdropOpacity.value = 0.62 * progress;
         })
         .onEnd(event => {
-            if (event.translationX > width * 0.28 || event.velocityX > 550) {
+            if (event.translationX < -width * 0.28 || event.velocityX < -550) {
                 runOnJS(closeDrawer)();
             } else {
-                translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
+                translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
+                drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
                 backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
             }
         })
         .onFinalize((_event, success) => {
             if (success || !opened.value) return;
-            translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
+            translateX.value = reducedMotion ? 0 : withSpring(0, { damping: 24, stiffness: 300, mass: 0.85 });
+            drawerProgress.value = reducedMotion ? 1 : withSpring(1, { damping: 24, stiffness: 300, mass: 0.85 });
             backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
         });
 
@@ -171,7 +178,7 @@ export const Drawer = () => {
                     pointerEvents={isOpen ? 'auto' : 'none'}
                     accessibilityViewIsModal={isOpen}
                     importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
-                    style={[styles.drawer, drawerStyle, { width, borderLeftColor: colors.border }]}
+                    style={[styles.drawer, drawerStyle, { width, borderRightColor: colors.border }]}
                 >
                     <GlassSurface style={styles.surface}>
                         <View style={[styles.brandBar, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
@@ -253,11 +260,11 @@ const styles = StyleSheet.create({
     drawer: {
         position: 'absolute',
         top: 0,
-        right: 0,
+        left: 0,
         bottom: 0,
-        borderLeftWidth: StyleSheet.hairlineWidth,
+        borderRightWidth: StyleSheet.hairlineWidth,
         shadowColor: '#000',
-        shadowOffset: { width: -8, height: 0 },
+        shadowOffset: { width: 8, height: 0 },
         shadowOpacity: 0.45,
         shadowRadius: 20,
         elevation: 10,

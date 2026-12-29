@@ -1,17 +1,11 @@
 import { DarkTheme, DefaultTheme, ThemeProvider as NavigationProvider } from '@react-navigation/native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, {
-    Easing,
-    runOnJS,
-    useAnimatedStyle,
-    useSharedValue,
-    withTiming,
-} from 'react-native-reanimated';
 import { Drawer } from '../components/Drawer';
+import { ChromaticTide } from '../components/ObsidianEffects';
 import { ObsidianBrandLockup } from '../components/ObsidianUI';
 import { PrismLaunch } from '../components/PrismLaunch';
 import { AppProvider } from '../contexts/AppContext';
@@ -30,36 +24,7 @@ function RootLayoutNav() {
     const { profile, loading: profileLoading, preparingCloud } = useUserProfile(user?.uid);
     const segments = useSegments();
     const router = useRouter();
-    const { theme, reducedMotion, effectMode, themeTransition } = useTheme();
-    const { width, height } = useWindowDimensions();
-
-    // Coordinated circular / optical theme wave reveal without screen remounting
-    const [waveSpec, setWaveSpec] = useState<{ color: string; rim: string; cx: number; cy: number } | null>(null);
-    const waveScale = useSharedValue(0);
-    const waveOpacity = useSharedValue(0);
-    const lastTransitionId = useRef(0);
-    const maxRadius = Math.hypot(width, height) * 1.15;
-
-    useEffect(() => {
-        if (!themeTransition || themeTransition.id === lastTransitionId.current) return;
-        lastTransitionId.current = themeTransition.id;
-        if (reducedMotion || effectMode === 'performance') return;
-
-        const cx = themeTransition.origin?.x ?? width * 0.5;
-        const cy = themeTransition.origin?.y ?? height * 0.45;
-        setWaveSpec({ color: themeTransition.previousBg, rim: themeTransition.accent, cx, cy });
-        waveScale.value = 0.08;
-        waveOpacity.value = 0.85;
-        waveScale.value = withTiming(1, { duration: 360, easing: Easing.out(Easing.cubic) });
-        waveOpacity.value = withTiming(0, { duration: 360, easing: Easing.out(Easing.cubic) }, finished => {
-            if (finished) runOnJS(setWaveSpec)(null);
-        });
-    }, [themeTransition, reducedMotion, effectMode, width, height, waveScale, waveOpacity]);
-
-    const waveStyle = useAnimatedStyle(() => ({
-        opacity: waveOpacity.value,
-        transform: [{ scale: waveScale.value }],
-    }));
+    const { theme, reducedMotion, themeTransition } = useTheme();
 
     useEffect(() => {
         if (user && !user.uid.startsWith('guest_')) void ensureBackgroundSync();
@@ -132,26 +97,7 @@ function RootLayoutNav() {
                     </View>
                 )}
 
-                {waveSpec && (
-                    <Animated.View
-                        pointerEvents="none"
-                        style={[
-                            {
-                                position: 'absolute',
-                                left: waveSpec.cx - maxRadius,
-                                top: waveSpec.cy - maxRadius,
-                                width: maxRadius * 2,
-                                height: maxRadius * 2,
-                                borderRadius: maxRadius,
-                                backgroundColor: waveSpec.color,
-                                borderWidth: 1.5,
-                                borderColor: waveSpec.rim,
-                                zIndex: 90,
-                            },
-                            waveStyle,
-                        ]}
-                    />
-                )}
+                <ChromaticTide transition={themeTransition} />
             </View>
         </NavigationProvider>
     );

@@ -222,7 +222,7 @@ test('a failed recommendation refresh keeps the successful snapshot and persists
     const calls = recommendationRequests.length;
     await assert.rejects(loadRecommendations('user-c', preferences), /retry delayed/);
     assert.equal(recommendationRequests.length, calls);
-    assert(JSON.parse(storage.get('@cineshelf/v1/recommendations/user-c')).pending.retryAt > Date.now());
+    assert(JSON.parse(storage.get('@cineshelf/v2/recommendations/user-c')).pending.retryAt > Date.now());
 });
 
 
@@ -265,4 +265,39 @@ test('a failed drain survives restart, a suspended worker stops between operatio
     assert.deepEqual(sent, ['op-1', 'op-2']);
     assert.deepEqual(JSON.parse(storage.get(key)).base, ['movie:10', 'tv:10']);
     assert.equal(JSON.parse(storage.get(key)).pending.length, 0);
+});
+
+test('recommendations v2 cache preserves matchKind and backdrop_path and never caches degraded fallbacks long-term', async () => {
+    const recApi = require('../services/recommendationApi');
+    const origRecommend = recApi.recommendationApi.recommend;
+    let callCount = 0;
+    recApi.recommendationApi.recommend = async () => {
+        callCount += 1;
+        if (callCount === 1) {
+            return {
+                items: [{ id: 10, media_type: 'movie', title: 'Fallback Film', matchKind: 'discovery', backdrop_path: '/bg1.jpg' }],
+                diagnostics: { provider: 'openrouter', durationMs: 120, fallbackUsed: true, strongCandidateFound: false },
+            };
+        }
+        return {
+            items: [{ id: 157336, media_type: 'movie', title: 'Interstellar', matchKind: 'strongest_plot_match', backdrop_path: '/interstellar.jpg' }],
+            diagnostics: { provider: 'openrouter', durationMs: 420, fallbackUsed: false, strongCandidateFound: true },
+        };
+    };
+    const { loadRecommendations, readRecommendations } = require('../services/recommendations');
+    try {
+        const prefs = { mode: 'ai', lastParsedConstraints: { input: 'sci fi space father', languages: [], confidence: 0.5, explain: 'fallback', fallback: true } };
+        const degraded = await loadRecommendations('user-rec-v2', prefs, false);
+        assert.equal(degraded.degraded, true);
+        assert.equal(await readRecommendations('user-rec-v2'), undefined);
+
+        const fresh = await loadRecommendations('user-rec-v2', { mode: 'ai', lastParsedConstraints: { input: 'sci fi space father', languages: [], confidence: 0.9, explain: 'ok', fallback: false } }, false);
+        assert.equal(fresh.items[0].matchKind, 'strongest_plot_match');
+        assert.equal(fresh.items[0].backdrop_path, '/interstellar.jpg');
+        const persisted = await readRecommendations('user-rec-v2');
+        assert.equal(persisted.items[0].id, 157336);
+        assert(storage.has('@cineshelf/v2/recommendations/user-rec-v2'));
+    } finally {
+        recApi.recommendationApi.recommend = origRecommend;
+    }
 });

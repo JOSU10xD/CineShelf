@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AmbientBackdropGlow, OpticalLightSweep } from '../components/ObsidianEffects';
+import { AmbientLightSpill } from '../components/ObsidianEffects';
 import { obsidian } from '../components/ObsidianUI';
 import { useTheme } from '../contexts/ThemeContext';
 
@@ -16,7 +16,7 @@ export default function About() {
 
     return (
         <View style={[styles.container, { backgroundColor: colors.background }]}>
-            <AmbientBackdropGlow height={220} />
+            <AmbientLightSpill height={220} />
             <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + 8 }]}>
                 <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Close">
                     <Ionicons name="close" size={22} color={colors.text} />
@@ -27,7 +27,6 @@ export default function About() {
 
             <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}>
                 <View style={[styles.logoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                    <OpticalLightSweep opacityScale={0.75} />
                     <Image source={require('../assets/images/cineshelf-icon.png')} style={styles.iconImage} contentFit="cover" />
                 </View>
 
@@ -69,6 +68,7 @@ const styles = StyleSheet.create({
     logoCard: {
         padding: 10,
         borderRadius: 24,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         marginBottom: 20,
         overflow: 'hidden',
@@ -77,6 +77,7 @@ const styles = StyleSheet.create({
         width: 84,
         height: 84,
         borderRadius: 18,
+        borderCurve: 'continuous',
     },
     appName: {
         fontSize: 28,
@@ -99,6 +100,7 @@ const styles = StyleSheet.create({
         width: '100%',
         padding: 16,
         borderRadius: obsidian.radiusMd,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         gap: 4,
     },
