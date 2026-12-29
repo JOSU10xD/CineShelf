@@ -1,51 +1,22 @@
-import axios from 'axios';
-
-const TMDB_API_URL = 'https://api.themoviedb.org/3';
+import { tmdbService } from './tmdbService';
 
 export const tmdbDiscoverService = {
-    discover: async (params: {
-        genre_ids?: number[],
-        period?: { start: string, end: string },
-        page?: number
-    }) => {
-        const queryParams: any = {
-            api_key: process.env.TMDB_API_KEY,
-            include_adult: false,
-            include_video: false,
-            language: 'en-US',
-            sort_by: 'popularity.desc',
-            page: params.page || 1,
-            with_genres: params.genre_ids?.join(',')
+    async discover({ genre_ids, period, page, randomize }: {
+        genre_ids?: number[];
+        period?: { start: string; end: string };
+        page?: number;
+        randomize?: boolean;
+    }) {
+        const filters = {
+            with_genres: genre_ids?.join(','),
+            'primary_release_date.gte': period?.start,
+            'primary_release_date.lte': period?.end,
         };
-
-        if (params.period) {
-            queryParams['primary_release_date.gte'] = params.period.start;
-            queryParams['primary_release_date.lte'] = params.period.end;
-        }
-
-        try {
-            const client = axios.create({
-                baseURL: TMDB_API_URL,
-                timeout: 10000
-            });
-            const response = await client.get('/discover/movie', { params: queryParams });
-            return response.data;
-        } catch (error: any) {
-            console.error("TMDB Discover Error:", error.message);
-            if (error.code === 'ECONNRESET' || error.code === 'ETIMEDOUT') {
-                // Simple retry once
-                try {
-                    console.log("Retrying TMDB Discover...");
-                    const response = await axios.get(`${TMDB_API_URL}/discover/movie`, {
-                        params: queryParams,
-                        timeout: 10000
-                    });
-                    return response.data;
-                } catch (retryError) {
-                    console.error("Retry failed:", retryError);
-                }
-            }
-            throw new Error("Failed to fetch from TMDB");
-        }
-    }
+        const first = await tmdbService.discover('movie', filters);
+        const last = Math.min(first.total_pages, 500);
+        const selected = randomize && last > 1
+            ? 2 + Math.floor(Math.random() * (Math.min(last, 10) - 1))
+            : Math.min(last, page ?? 1);
+        return selected > 1 ? tmdbService.discover('movie', { ...filters, page: selected }) : first;
+    },
 };

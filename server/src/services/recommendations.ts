@@ -1,0 +1,210 @@
+import { TMDB_GENRES } from '../constants/genres';
+import { ParsedConstraints } from './taste/types';
+import { MediaType, TmdbMedia, tmdbService } from './tmdbService';
+
+type Candidate = TmdbMedia & { media_type: MediaType; reason?: string };
+const tvGenres: Record<string, number> = {
+    action: 10759, adventure: 10759, animation: 16, comedy: 35, crime: 80, documentary: 99,
+    drama: 18, family: 10751, kids: 10762, mystery: 9648, news: 10763, reality: 10764,
+    'science fiction': 10765, fantasy: 10765, soap: 10766, talk: 10767, war: 10768, western: 37,
+};
+const movieGenres = Object.fromEntries(Object.entries(TMDB_GENRES).map(([genre, id]) => [genre.toLowerCase(), id]));
+const movieGenreNames = Object.fromEntries(Object.entries(movieGenres).map(([genre, id]) => [id, genre]));
+const moodGenres: Record<string, string[]> = {
+    uplifting: ['comedy', 'family'], 'feel good': ['comedy', 'family'],
+    intense: ['thriller', 'crime'], suspenseful: ['thriller', 'mystery'], scary: ['horror'],
+    romantic: ['romance'], funny: ['comedy'], emotional: ['drama'], dark: ['crime', 'mystery'],
+    sad: ['drama'], thoughtful: ['drama', 'documentary'], epic: ['adventure', 'fantasy'],
+};
+
+export const normalizeTitle = (value?: string) => (value ?? '').normalize('NFKC')
+    .toLowerCase().replace(/[\p{P}\p{S}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+const key = (item: Candidate) => `${item.media_type}:${item.id}`;
+const title = (item: TmdbMedia) => item.title || item.name;
+const original = (item: TmdbMedia) => item.original_title || item.original_name;
+const year = (item: TmdbMedia) => Number((item.release_date || item.first_air_date)?.slice(0, 4));
+const dateField = (type: MediaType) => type === 'tv' ? 'first_air_date' : 'primary_release_date';
+
+function eligible(item: TmdbMedia, constraints: ParsedConstraints) {
+    return !item.adult && Number.isSafeInteger(item.id) && !!title(item) &&
+        (!constraints.languages.length || constraints.languages.includes(item.original_language ?? '')) &&
+        !(constraints.excludeTitles ?? []).some(excluded =>
+            [title(item), original(item)].some(name => normalizeTitle(name) === normalizeTitle(excluded)));
+}
+
+export function verifiedTitleMatches(items: TmdbMedia[], requested: { title: string; year?: number }, constraints: ParsedConstraints) {
+    const name = normalizeTitle(requested.title);
+    return items.filter(item => eligible(item, constraints) &&
+        [title(item), original(item)].some(value => normalizeTitle(value) === name) &&
+        (requested.year === undefined || year(item) === requested.year));
+}
+
+function genreIds(constraints: ParsedConstraints, type: MediaType, excluded = false) {
+    const map = type === 'tv' ? tvGenres : movieGenres;
+    const names = excluded ? constraints.excludeGenres ?? [] : constraints.genres?.map(genre =>
+        genre.id ? movieGenreNames[genre.id] ?? genre.name : genre.name) ?? [];
+    return [...new Set(names.map(name => map[
+        normalizeTitle(name).replace(/^(sci fi|scifi)$/, 'science fiction').replace(/^anime$/, 'animation')
+    ]).filter(Boolean))];
+}
+
+function ranked(items: Candidate[], constraints: ParsedConstraints, relaxed: boolean, shuffleOffset: number) {
+    const terms = (constraints.keywords ?? []).map(normalizeTitle).filter(Boolean);
+    const moods = (constraints.moods ?? []).flatMap(mood => moodGenres[normalizeTitle(mood)] ?? []);
+    const score = (item: Candidate) => {
+        const metadata = normalizeTitle(item.overview);
+        const map = item.media_type === 'tv' ? tvGenres : movieGenres;
+        return terms.filter(term => metadata.includes(term)).length * 3 +
+            moods.filter(mood => item.genre_ids?.includes(map[mood])).length * 1.2 +
+            (item.vote_average ?? 0) * Math.min(1, Math.log10((item.vote_count ?? 0) + 1) / 3) +
+            (shuffleOffset ? ((item.id * 31 + shuffleOffset) % 997) / 997 : 0);
+    };
+    return [...new Map(items.filter(item => eligible(item, constraints) &&
+        !genreIds(constraints, item.media_type, true).some(id => item.genre_ids?.includes(id)) &&
+        (relaxed || !constraints.yearRange || (year(item) >= constraints.yearRange.from && year(item) <= constraints.yearRange.to))
+    ).map(item => [key(item), item])).values()]
+        .map(item => ({ item, score: score(item) }))
+        .sort((a, b) => b.score - a.score || a.item.id - b.item.id)
+        .map(entry => entry.item);
+}
+
+async function batches<T, R>(values: T[], work: (value: T) => Promise<R>) {
+    const results: PromiseSettledResult<R>[] = [];
+    for (let start = 0; start < values.length; start += 4) {
+        results.push(...await Promise.allSettled(values.slice(start, start + 4).map(work)));
+    }
+    return results;
+}
+
+export async function generateRecommendations(
+    constraints: ParsedConstraints, refresh: boolean, signal = AbortSignal.timeout(24_000),
+) {
+    const types: MediaType[] = constraints.mediaType === 'both' ? ['movie', 'tv'] : [constraints.mediaType ?? 'movie'];
+    let notice = constraints.fallback ? 'These picks use available language, date and genre clues.' : undefined;
+    let pool: Candidate[] = [];
+    const core: Candidate[] = [];
+
+    if (constraints.exactMatchTitle || constraints.suggestedTitles?.length) {
+        const exact = constraints.exactMatchTitle;
+        const seeds = exact ? [exact] : (constraints.suggestedTitles ?? []).filter(seed => types.includes(seed.type));
+        const matches = await batches(seeds, async seed => {
+            const response = await tmdbService.search(seed.type, seed.title, signal);
+            return verifiedTitleMatches(response.results, seed, constraints)
+                .map(item => ({ ...item, media_type: seed.type }));
+        });
+        if (exact) {
+            const result = matches[0];
+            if (result.status === 'rejected') throw result.reason;
+            if (result.value.length !== 1) return {
+                items: result.value.slice(0, 12).map(format),
+                notice: result.value.length ? 'Several titles share this name. Check the year on each title.' : 'No verified title matched. Try adding a release year or another clue.',
+            };
+            core.push({ ...result.value[0], reason: 'Title verified on TMDb' });
+            if (exact.basis === 'plot') notice = 'Possible plot match. Check the title’s synopsis for the details you remember.';
+            if (!constraints.people?.length) {
+                try {
+                    const related = await tmdbService.similar(exact.type, result.value[0].id, signal);
+                    pool = related.results.map(item => ({
+                        ...item, media_type: exact.type, reason: 'Related on TMDb',
+                    }));
+                } catch { /* A verified title is still usable. */ }
+            }
+        } else {
+            for (const result of matches) {
+                if (result.status === 'fulfilled' && result.value.length === 1) pool.push(result.value[0]);
+            }
+        }
+    }
+
+    if (constraints.people?.length) {
+        const people = await Promise.all(constraints.people.map(async person => {
+            const response = await tmdbService.searchPeople(person.name, signal);
+            const matches = response.results.filter(item => !item.adult && [item.name, item.original_name]
+                .some(name => normalizeTitle(name) === normalizeTitle(person.name)));
+            if (matches.length !== 1) return null;
+            const credits = await tmdbService.credits(matches[0].id, signal);
+            const verified = person.role === 'actor' ? credits.cast : credits.crew.filter(item => item.job === 'Director');
+            return verified.filter((item): item is Candidate => !!item.media_type && types.includes(item.media_type));
+        }));
+        if (people.some(person => person === null)) {
+            return { items: [], notice: 'A requested person could not be uniquely identified on TMDb.' };
+        }
+        const sets = people.slice(1).map(person => new Set(person!.map(key)));
+        const credits = people[0]!.filter(item => sets.every(set => set.has(key(item))));
+        const verified = new Set(credits.map(key));
+        if (core.length && !verified.has(key(core[0]))) {
+            return { items: [], notice: 'The title did not match all requested credits.' };
+        }
+        pool = credits.filter(item => {
+            const genres = genreIds(constraints, item.media_type);
+            return !genres.length || genres.some(id => item.genre_ids?.includes(id));
+        }).map(item => ({ ...item, reason: 'Credits verified on TMDb' }));
+    } else if (!constraints.exactMatchTitle) {
+        const languages = constraints.languages.length ? [...new Set(constraints.languages)] : [undefined];
+        const inputs = types.flatMap(type => languages.map(language => ({ type, language })));
+        const discover = (relaxed: boolean) => batches(inputs, async ({ type, language }) => {
+            const genres = genreIds(constraints, type);
+            const excluded = genreIds(constraints, type, true);
+            const field = dateField(type);
+            const options = {
+                'vote_count.gte': 5,
+                ...(genres.length && !relaxed ? { with_genres: genres.join('|') } : {}),
+                ...(excluded.length ? { without_genres: excluded.join(',') } : {}),
+                ...(language ? { with_original_language: language } : {}),
+                ...(constraints.yearRange ? {
+                    [`${field}.gte`]: `${constraints.yearRange.from}-01-01`,
+                    [`${field}.lte`]: `${constraints.yearRange.to}-12-31`,
+                } : {}),
+            };
+            const first = await tmdbService.discover(type, options, signal);
+            let items = first.results;
+            if (refresh && first.total_pages > 1 && inputs.length <= 4) {
+                const page = 2 + Math.floor(Math.random() * (Math.min(first.total_pages, 5) - 1));
+                try {
+                    const more = await tmdbService.discover(type, { ...options, page }, signal);
+                    items = [...items, ...more.results];
+                } catch { /* Keep the valid first page. */ }
+            }
+            return items.map(item => ({ ...item, media_type: type }));
+        });
+        const strict = await discover(false);
+        const available = strict.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+        if (!available.length && strict.every(result => result.status === 'rejected') && !pool.length) {
+            throw new Error('Discovery provider unavailable');
+        }
+        pool.push(...available);
+        if (!ranked(pool, constraints, false, 0).length && constraints.genres?.length && !signal.aborted) {
+            const extended = await discover(true);
+            if (extended.some(result => result.status === 'fulfilled' && result.value.length)) {
+                notice = 'No titles matched the genre filters. These picks keep your language and date filters.';
+                pool.push(...extended.flatMap(result => result.status === 'fulfilled' ? result.value : []));
+            }
+        }
+    }
+
+    const ordered = ranked(pool, constraints, false, refresh ? Math.floor(Math.random() * 997) : 0)
+        .filter(item => !core.some(match => key(match) === key(item)));
+    const groups = new Map<string, Candidate[]>();
+    for (const item of ordered) {
+        const group = `${item.media_type}:${item.original_language}`;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group)!.push(item);
+    }
+    const diverse = [...core];
+    while (groups.size && diverse.length < 20) {
+        for (const [group, items] of groups) {
+            if (diverse.length >= 20) break;
+            diverse.push(items.shift()!);
+            if (!items.length) groups.delete(group);
+        }
+    }
+    return { items: diverse.map(format), notice };
+}
+
+function format(item: Candidate) {
+    return {
+        id: item.id, title: title(item), poster_path: item.poster_path ?? null,
+        media_type: item.media_type, original_language: item.original_language ?? null,
+        ...(item.reason ? { reason: item.reason } : {}),
+    };
+}

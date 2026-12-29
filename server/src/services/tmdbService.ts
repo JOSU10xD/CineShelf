@@ -1,96 +1,101 @@
 import axios from 'axios';
+import NodeCache from 'node-cache';
 
-const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-
-interface Genre {
+export type MediaType = 'movie' | 'tv';
+export interface TmdbMedia {
     id: number;
-    name: string;
+    title?: string;
+    name?: string;
+    original_title?: string;
+    original_name?: string;
+    original_language?: string;
+    release_date?: string;
+    first_air_date?: string;
+    poster_path?: string | null;
+    media_type?: MediaType;
+    adult?: boolean;
+    genre_ids?: number[];
+    vote_count?: number;
+    vote_average?: number;
+    overview?: string;
+    job?: string;
 }
 
-class TmdbService {
-    private apiKey: string = '';
-    private genres: Map<string, number> = new Map();
-    private genreList: Genre[] = [];
+const cache = new NodeCache({ stdTTL: 900, maxKeys: 220, useClones: false });
+const client = axios.create({ baseURL: 'https://api.themoviedb.org/3', timeout: 5500 });
+let retryAfter = 0;
 
-    initialize() {
-        this.apiKey = process.env.TMDB_API_KEY || '';
-        if (!this.apiKey) {
-            console.warn('TMDB_API_KEY not set.');
-        }
-        this.fetchGenres();
-    }
-
-    private async fetchGenres(retries = 3, delay = 1000) {
-        if (!this.apiKey) return;
-
-        const https = require('https');
-
-        const client = axios.create({
-            baseURL: TMDB_BASE_URL,
-            timeout: 10000,
-            params: { api_key: this.apiKey },
-            httpsAgent: new https.Agent({ family: 4 }) // Force IPv4
+async function request<T>(path: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+    const key = JSON.stringify([path, params]);
+    const cached = cache.get<T>(key);
+    if (cached) return cached;
+    if (!process.env.TMDB_API_KEY) throw new Error('TMDb unavailable');
+    if (Date.now() < retryAfter) throw new MetadataError(429, 'METADATA_RATE_LIMIT', Math.ceil((retryAfter - Date.now()) / 1000));
+    try {
+        const response = await client.get<T>(path, {
+            params: { api_key: process.env.TMDB_API_KEY, language: 'en-US', ...params },
+            signal,
         });
-
-        for (let i = 0; i < retries; i++) {
-            try {
-                const response = await client.get('/genre/movie/list');
-                this.genreList = response.data.genres;
-                this.genreList.forEach((g) => {
-                    this.genres.set(g.name.toLowerCase(), g.id);
-                });
-                console.log(`Loaded ${this.genres.size} genres from TMDb`);
-                return; // Success
-            } catch (error: any) {
-                const isLastAttempt = i === retries - 1;
-                console.warn(`Attempt ${i + 1}/${retries} to fetch genres failed: ${error.message}`);
-
-                if (isLastAttempt) {
-                    console.error('Failed to fetch genres after multiple attempts. Server may not function correctly.');
-                    // Don't crash the process, potentially retry later or run with empty genres
-                } else {
-                    await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, i))); // Exponential backoff
-                }
-            }
+        if (cache.keys().length >= 220) cache.del(cache.keys()[0]);
+        cache.set(key, response.data);
+        return response.data;
+    } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 429) {
+            const header = String(error.response.headers['retry-after'] ?? '10');
+            const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+            retryAfter = Date.now() + (Number.isFinite(delay) ? Math.max(1000, delay) : 10_000);
         }
+        throw metadataError(error, /^\/(movie|tv)\/[1-9]\d{0,11}$/.test(path));
     }
+}
 
-    getGenreId(name: string): number | undefined {
-        return this.genres.get(name.toLowerCase());
-    }
+export class MetadataError extends Error {
+    constructor(public status: number, public code: string, public retrySeconds?: number) { super(code); }
+}
 
-    async discoverMovies(params: any) {
+export function metadataError(error: unknown, title: boolean): MetadataError {
+    if (error instanceof MetadataError) return error;
+    if (!axios.isAxiosError(error)) return new MetadataError(503, 'METADATA_UNAVAILABLE');
+    const status = error.response?.status;
+    if (title && status === 404 && error.response?.data?.status_code === 34) return new MetadataError(404, 'TITLE_NOT_FOUND');
+    if (status === 401 || status === 403) return new MetadataError(502, 'METADATA_AUTHORIZATION');
+    if (status === 429) return new MetadataError(429, 'METADATA_RATE_LIMIT', Math.max(1, Math.ceil((retryAfter - Date.now()) / 1000)));
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return new MetadataError(504, 'METADATA_TIMEOUT');
+    return new MetadataError(502, status ? 'METADATA_UPSTREAM' : 'METADATA_NETWORK');
+}
+
+export const tmdbService = {
+    discover: (type: MediaType, filters: object, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[]; total_pages: number }>(`/discover/${type}`, {
+            include_adult: false, ...(type === 'movie' ? { include_video: false } : {}),
+            sort_by: 'popularity.desc', ...filters,
+        }, signal),
+    search: (type: MediaType, query: string, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[] }>(`/search/${type}`, { query, include_adult: false }, signal),
+    similar: (type: MediaType, id: number, signal?: AbortSignal) =>
+        request<{ results: TmdbMedia[] }>(`/${type}/${id}/recommendations`, { page: 1 }, signal),
+    searchPeople: (query: string, signal?: AbortSignal) =>
+        request<{ results: { id: number; name: string; original_name?: string; adult?: boolean }[] }>('/search/person', {
+            query, include_adult: false,
+        }, signal),
+    credits: (id: number, signal?: AbortSignal) =>
+        request<{ cast: TmdbMedia[]; crew: TmdbMedia[] }>(`/person/${id}/combined_credits`, {}, signal),
+    appMetadata: (path: string, query?: string) => {
+        if (path === 'search/multi' && query) return request('/search/multi', { query, include_adult: false });
+        if (path === 'trending/all/week') return request('/trending/all/week');
+        if (path === 'discover/movie') return request('/discover/movie', { sort_by: 'popularity.desc', include_adult: false });
+        if (path === 'genre/movie/list') return request('/genre/movie/list');
+        if (/^(movie|tv)\/[1-9]\d{0,11}$/.test(path)) return request('/' + path, {
+            append_to_response: 'credits,images', include_image_language: 'en,null',
+        });
+        return undefined;
+    },
+    healthCheck: async () => {
         try {
-            const response = await axios.get(`${TMDB_BASE_URL}/discover/movie`, {
-                params: {
-                    api_key: this.apiKey,
-                    include_adult: false,
-                    include_video: false,
-                    language: 'en-US',
-                    sort_by: 'popularity.desc',
-                    ...params,
-                },
-                timeout: 10000
-            });
-            return response.data;
-        } catch (error: any) {
-            console.error(`TMDb discover error: ${error.message}`);
-            if (error.response) {
-                console.error(`Status: ${error.response.status}, Data: ${JSON.stringify(error.response.data)}`);
-            }
-            return { results: [] };
-        }
-    }
-    async healthCheck(): Promise<boolean> {
-        try {
-            await axios.get(`${TMDB_BASE_URL}/genre/movie/list`, {
-                params: { api_key: this.apiKey },
-            });
+            await request('/configuration');
             return true;
-        } catch (error) {
+        } catch {
             return false;
         }
-    }
-}
-
-export const tmdbService = new TmdbService();
+    },
+};

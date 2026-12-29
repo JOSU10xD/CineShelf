@@ -1,10 +1,40 @@
+import { z } from 'zod';
 import { Request, Response } from 'express';
+import { auth } from '../services/firebaseService';
 import { classifierService } from '../services/classifier';
 import { tmdbDiscoverService } from '../services/tmdbDiscover';
 
+const body = z.object({
+    title: z.string().max(160).optional(),
+    overview: z.string().max(2000).optional(),
+    release_date: z.string().max(32).optional(),
+    user_text: z.string().max(1600).optional(),
+    page: z.number().int().min(1).max(500).optional(),
+    manual_genres: z.array(z.number().int().positive()).max(24).optional(),
+    randomize: z.boolean().optional(),
+});
+
 export const classifyAndRecommend = async (req: Request, res: Response) => {
     try {
-        const { title, overview, release_date, user_text, page, manual_genres, randomize } = req.body;
+        const token = req.headers.authorization?.split('Bearer ')[1];
+        if (!token) {
+            res.status(401).json({ error: 'Unauthorized', details: 'Token is required' });
+            return;
+        }
+
+        try {
+            await auth.verifyIdToken(token);
+        } catch (e) {
+            res.status(401).json({ error: 'Unauthorized', details: 'Invalid or expired token' });
+            return;
+        }
+
+        const parsed = body.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Invalid discovery request' });
+            return;
+        }
+        const { title, overview, release_date, user_text, page, manual_genres, randomize } = parsed.data;
 
         // 1. Classify
         const classification = await classifierService.classify({
@@ -22,18 +52,12 @@ export const classifyAndRecommend = async (req: Request, res: Response) => {
             combinedGenreIds = Array.from(new Set([...classification.genre_ids, ...manualIds]));
         }
 
-        // Determine page for randomization
-        let discoverPage = page || 1;
-        if (randomize) {
-            // Pick a random page between 1 and 20 to show "something from below" or random
-            discoverPage = Math.floor(Math.random() * 20) + 1;
-        }
-
         // 2. Discover
         const recommendations = await tmdbDiscoverService.discover({
             genre_ids: combinedGenreIds,
             period: classification.period,
-            page: discoverPage
+            page,
+            randomize
         });
 
         res.json({
@@ -42,7 +66,7 @@ export const classifyAndRecommend = async (req: Request, res: Response) => {
         });
 
     } catch (error) {
-        console.error("Classify and Recommend Error:", error);
+
         res.status(500).json({ error: "Internal Server Error" });
     }
 };
