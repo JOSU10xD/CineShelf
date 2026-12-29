@@ -1,501 +1,448 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  useWindowDimensions,
-  FlatList,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { useSegments } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import Animated, {
+    Extrapolation,
+    FadeIn,
+    interpolate,
+    useAnimatedScrollHandler,
+    useAnimatedStyle,
+    useSharedValue,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../contexts/AppContext';
 import { useTheme } from '../contexts/ThemeContext';
-import { isMediaType, mediaKey } from '../services/mediaIdentity';
-import { tmdbService } from '../services/tmdb';
-import { TMDBMovie, TMDBSearchResult } from '../types/tmdb';
+import { isMediaId, isMediaType, mediaKey } from '../services/mediaIdentity';
+import { detailsAreFresh, tmdbService, titleSummary } from '../services/tmdb';
+import type { TMDBMovie, TMDBSearchResult } from '../types/tmdb';
+import { GlassSurface } from './GlassSurface';
 import { ImageWithFallback } from './ImageWithFallback';
+import { AmbientBackdropGlow, OpticalLightSweep } from './ObsidianEffects';
+import { ObsidianButton, ObsidianPressable, obsidian, useRailClearance } from './ObsidianUI';
+import { TitleGallery } from './TitleGallery';
 
-interface Props {
-  movieId: string;
-  mediaType?: string;
-  onBack?: () => void;
-}
+const cdn = 'https://image.tmdb.org/t/p/';
+const HERO_HEIGHT = 272;
 
-const MovieDetailsScreenComponent: React.FC<Props> = ({ movieId, mediaType = 'movie', onBack }) => {
-  const { theme, reducedMotion } = useTheme();
-  const insets = useSafeAreaInsets();
-  const width = useWindowDimensions().width;
-  const [movie, setMovie] = useState<TMDBMovie | null>(null);
-  const [loading, setLoading] = useState(true);
-  const { addToWatchlist, removeFromWatchlist, watchlist } = useApp();
-  const pending = useRef(false);
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const resolvedType = isMediaType(mediaType) ? mediaType : 'movie';
-  const isInWatchlist = !!movie && watchlist.some(item => item.key === mediaKey(resolvedType, movie.id));
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setMovie(null);
-    fadeAnim.setValue(0);
-    void tmdbService.getMovieDetails(movieId, resolvedType, controller.signal).then(details => {
-      if (controller.signal.aborted) return;
-      setMovie(details);
-      setLoading(false);
-      if (reducedMotion) fadeAnim.setValue(1);
-      else Animated.timing(fadeAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    });
-    return () => { controller.abort(); fadeAnim.stopAnimation(); };
-  }, [movieId, resolvedType, fadeAnim, reducedMotion]);
-
-  const [toastVisible, setToastVisible] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const toastOpacity = useState(new Animated.Value(0))[0];
-
-  const showToast = useCallback((message: string) => {
-    setToastMessage(message);
-    setToastVisible(true);
-    Animated.sequence([
-      Animated.timing(toastOpacity, {
-        toValue: 1,
-        duration: 300,
-        useNativeDriver: true,
-      }),
-      Animated.delay(2000),
-      Animated.timing(toastOpacity, {
-        toValue: 0,
-        duration: 300,
-        useNativeDriver: true,
-      }),
-    ]).start(() => setToastVisible(false));
-  }, [toastOpacity]);
-
-  const handleWatchlistToggle = useCallback(async () => {
-    if (!movie || pending.current) return;
-
-    const movieData: TMDBSearchResult = {
-      id: movie.id,
-      title: movie.title || movie.name || '',
-      name: movie.name,
-      poster_path: movie.poster_path,
-      media_type: resolvedType,
-      release_date: movie.release_date,
-      first_air_date: movie.first_air_date,
-      vote_average: movie.vote_average,
-    };
-
-    pending.current = true;
-    try {
-      if (isInWatchlist) {
-        await removeFromWatchlist(movie.id, resolvedType);
-        showToast('Removed from Watchlist');
-      } else {
-        await addToWatchlist(movieData);
-        showToast('Added to Watchlist');
-      }
-    } catch {
-      showToast('Couldn?t save the watchlist change');
-    } finally {
-      pending.current = false;
-    }
-  }, [movie, isInWatchlist, removeFromWatchlist, addToWatchlist, resolvedType, showToast]);
-
-  const CastMember = memo(({ item }: { item: any }) => (
-    <View style={styles.castMember}>
-      <ImageWithFallback
-        source={{ uri: item.profile_path ? `https://image.tmdb.org/t/p/w200${item.profile_path}` : '' }}
-        style={[styles.castImage, { backgroundColor: theme.colors.card }]}
-        type="cast"
-      />
-      <Text style={[styles.castName, { color: theme.colors.text }]} numberOfLines={1}>
-        {item.name}
-      </Text>
-      <Text style={[styles.castCharacter, { color: theme.colors.secondary }]} numberOfLines={1}>
-        {item.character}
-      </Text>
-    </View>
-  ));
-  CastMember.displayName = 'CastMember';
-
-  const GenreItem = memo(({ genre }: { genre: any }) => (
-    <View style={[styles.genre, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-      <Text style={[styles.genreText, { color: theme.colors.primary }]}>{genre.name}</Text>
-    </View>
-  ));
-  GenreItem.displayName = 'GenreItem';
-
-  if (loading) {
-    return (
-      <View style={[styles.loadingContainer, { backgroundColor: theme.colors.background }]}>
-        <ActivityIndicator size="large" color={theme.colors.primary} />
-      </View>
-    );
-  }
-
-  if (!movie) {
-    return (
-      <View style={[styles.errorContainer, { backgroundColor: theme.colors.background }]}>
-        <Text style={[styles.errorText, { color: theme.colors.text }]}>Movie not found</Text>
-        {onBack && (
-          <TouchableOpacity style={[styles.backButton, { top: insets.top + 12 }]} accessibilityRole="button" accessibilityLabel="Go back" onPress={onBack}>
-            <Ionicons name="arrow-back" size={24} color={theme.colors.text} />
-            <Text style={[styles.backText, { color: theme.colors.text }]}>Go Back</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    );
-  }
-
-  return (
-    <Animated.View style={[styles.container, { opacity: fadeAnim, backgroundColor: theme.colors.background }]}>
-      {onBack && (
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={onBack}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        >
-          <Ionicons name="chevron-back" size={28} color={theme.colors.text} />
-        </TouchableOpacity>
-      )}
-
-      <ScrollView
-        style={styles.scrollView}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 24 }]}
-      >
-        <View style={styles.posterContainer}>
-          <ImageWithFallback
-            source={{ uri: movie.poster_path ? `https://image.tmdb.org/t/p/w500${movie.poster_path}` : '' }}
-            style={[styles.poster, { width: Math.min(width * 0.58, 270), backgroundColor: theme.colors.card }]}
-            type="poster"
-          />
-        </View>
-
-        <View style={styles.content}>
-          <Text style={[styles.title, { color: theme.colors.text }]}>{movie.title || movie.name}</Text>
-
-          <View style={styles.metaInfo}>
-            <Text style={[styles.year, { color: theme.colors.primary }]}>
-              {movie.release_date ? new Date(movie.release_date).getFullYear() :
-                movie.first_air_date ? new Date(movie.first_air_date).getFullYear() : 'N/A'}
-            </Text>
-            <Text style={[styles.dot, { color: theme.colors.border }]}>•</Text>
-            <Text style={[styles.runtime, { color: theme.colors.secondary }]}>
-              {movie.runtime ? `${movie.runtime} min` :
-                movie.episode_run_time?.[0] ? `${movie.episode_run_time[0]} min` : 'N/A'}
-            </Text>
-            <Text style={[styles.dot, { color: theme.colors.border }]}>•</Text>
-            <Text style={styles.rating}>
-              ⭐ {movie.vote_average?.toFixed(1)}
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            style={[
-              styles.watchlistButton,
-              { backgroundColor: isInWatchlist ? theme.colors.card : theme.colors.primary },
-              isInWatchlist && { borderWidth: 2, borderColor: theme.colors.primary }
-            ]}
-            onPress={handleWatchlistToggle}
-            activeOpacity={0.7}
-          >
-            <Ionicons
-              name={isInWatchlist ? "checkmark-circle" : "add-circle-outline"}
-              size={24}
-              color={isInWatchlist ? theme.colors.primary : "#fff"}
-            />
-            <Text style={[
-              styles.watchlistText,
-              { color: isInWatchlist ? theme.colors.primary : '#fff' }
-            ]}>
-              {isInWatchlist ? 'Already Added' : 'Add to Watchlist'}
-            </Text>
-          </TouchableOpacity>
-
-          <Text style={[styles.overview, { color: theme.colors.secondary }]}>{movie.overview}</Text>
-
-          {movie.genres && movie.genres.length > 0 && (
-            <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Genres</Text>
-              <View style={styles.genres}>
-                {movie.genres.map((genre) => (
-                  <GenreItem key={genre.id} genre={genre} />
-                ))}
-              </View>
-            </View>
-          )}
-
-          {movie.credits?.cast && movie.credits.cast.length > 0 && (
-            <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Cast</Text>
-              <FlatList
-                horizontal
-                data={movie.credits.cast.slice(0, 12)}
-                renderItem={({ item }) => <CastMember item={item} />}
-                keyExtractor={(item) => item.id.toString()}
-                showsHorizontalScrollIndicator={false}
-                initialNumToRender={6}
-                maxToRenderPerBatch={8}
-                windowSize={5}
-              />
-            </View>
-          )}
-
-          {movie.images?.backdrops && movie.images.backdrops.length > 0 && (
-            <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Gallery</Text>
-              <FlatList
-                horizontal
-                data={movie.images.backdrops.slice(0, 6)}
-                renderItem={({ item }) => (
-                  <ImageWithFallback
-                    source={{ uri: `https://image.tmdb.org/t/p/w500${item.file_path}` }}
-                    style={[styles.backdropImage, { backgroundColor: theme.colors.card }]}
-                    type="backdrop"
-                  />
-                )}
-                keyExtractor={(item, index) => index.toString()}
-                showsHorizontalScrollIndicator={false}
-                initialNumToRender={3}
-                maxToRenderPerBatch={4}
-              />
-            </View>
-          )}
-        </View>
-      </ScrollView>
-
-      {/* Toast Notification */}
-      {toastVisible && (
-        <Animated.View
-          style={[
-            styles.toast,
-            {
-              opacity: toastOpacity,
-              backgroundColor: theme.colors.card,
-              borderColor: theme.colors.border
-            }
-          ]}
-          pointerEvents="none"
-        >
-          <Ionicons name="information-circle" size={24} color={theme.colors.primary} />
-          <Text style={[styles.toastText, { color: theme.colors.text }]}>{toastMessage}</Text>
-        </Animated.View>
-      )}
-    </Animated.View>
-  );
+const messages = {
+    invalid: 'This title link is invalid.',
+    'not-found': 'This title is no longer available on TMDb.',
+    proxy: 'The title service is missing its metadata route.',
+    malformed: 'The title service returned an unexpected response.',
+    authorization: 'The title service could not connect to TMDb.',
+    'rate-limit': 'Too many requests. Try again shortly.',
+    timeout: 'The title service took too long to reply.',
+    network: 'The title service is offline or unreachable.',
+    unavailable: 'The title service is temporarily unavailable.',
 };
 
-export const MovieDetailsScreen = memo(MovieDetailsScreenComponent);
+export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: string; mediaType: string; onBack: () => void }) {
+    const { theme: { colors }, reducedMotion } = useTheme();
+    const { watchlist, addToWatchlist, removeFromWatchlist } = useApp();
+    const clearance = useRailClearance();
+    const insets = useSafeAreaInsets();
+    const [, tab] = useSegments();
+
+    const [movie, setMovie] = useState<TMDBMovie>();
+    const [loading, setLoading] = useState(true);
+    const [failure, setFailure] = useState<keyof typeof messages>();
+    const [retry, setRetry] = useState(0);
+    const [notice, setNotice] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [gallery, setGallery] = useState<number>();
+
+    const scrollY = useSharedValue(0);
+    const onScroll = useAnimatedScrollHandler(event => {
+        scrollY.value = event.contentOffset.y;
+    });
+    const heroAnimatedStyle = useAnimatedStyle(() => {
+        if (reducedMotion) return {};
+        const translateY = interpolate(scrollY.value, [-100, 0, HERO_HEIGHT], [-24, 0, 72], Extrapolation.CLAMP);
+        const scale = interpolate(scrollY.value, [-120, 0], [1.08, 1], Extrapolation.CLAMP);
+        return { transform: [{ translateY }, { scale }] };
+    });
+
+    const existing = isMediaType(mediaType) ? watchlist.find(item => item.key === mediaKey(mediaType, movieId)) : undefined;
+    const summary = movie ?? titleSummary(mediaType, movieId) ?? (existing && isMediaType(mediaType) ? {
+        id: Number(movieId),
+        media_type: mediaType,
+        title: existing.title,
+        poster_path: existing.posterPath ?? null,
+        first_air_date: existing.first_air_date,
+        release_date: existing.release_date,
+        vote_average: 0,
+    } satisfies TMDBSearchResult : undefined);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        if (!isMediaType(mediaType) || !isMediaId(movieId)) {
+            setFailure('invalid');
+            setLoading(false);
+            return;
+        }
+        setLoading(true);
+        setFailure(undefined);
+        void (async () => {
+            const cached = await tmdbService.readMovieDetails(movieId, mediaType);
+            if (signal.aborted) return;
+            if (cached) setMovie(cached.title);
+            if (!retry && cached && detailsAreFresh(cached.savedAt)) {
+                setLoading(false);
+                return;
+            }
+            const result = await tmdbService.getMovieDetails(movieId, mediaType, signal);
+            if (signal.aborted) return;
+            if ('title' in result) setMovie(result.title);
+            else if (result.error !== 'cancelled') {
+                if (result.error === 'not-found') setMovie(undefined);
+                setFailure(result.error);
+            }
+            setLoading(false);
+        })();
+        return () => controller.abort();
+    }, [movieId, mediaType, retry]);
+
+    const save = async () => {
+        if (!summary || !isMediaType(mediaType) || saving) return;
+        setSaving(true);
+        try {
+            if (existing) await removeFromWatchlist(summary.id, mediaType);
+            else await addToWatchlist(summary);
+            setNotice(existing ? 'Removed from Watchlist' : 'Saved to Watchlist');
+        } catch {
+            setNotice('Could not save the Watchlist change.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const title = summary?.title || summary?.name || '';
+    const hero = movie?.backdrop_path || summary?.poster_path;
+    const stills = [
+        ...new Set([
+            ...(movie?.images?.backdrops ?? []).map(image => image.file_path),
+            ...(movie?.backdrop_path ? [movie.backdrop_path] : []),
+        ]),
+    ];
+    const minutes = movie?.runtime || movie?.episode_run_time?.[0];
+    const year = (summary?.release_date || summary?.first_air_date)?.slice(0, 4);
+    const facts = [
+        mediaType === 'tv' ? 'Series' : 'Film',
+        year,
+        minutes ? `${minutes} min` : undefined,
+        movie?.vote_average ? `${movie.vote_average.toFixed(1)} / 10` : undefined,
+    ].filter(Boolean).join(' · ');
+
+    const backLabel = tab && tab !== 'title' ? tab : 'Back';
+
+    const heroScrimWeb: ViewStyle | undefined = Platform.OS === 'web'
+        ? ({
+            backgroundImage: `linear-gradient(180deg, rgba(8,9,12,0.5) 0%, rgba(8,9,12,0.08) 40%, ${colors.background} 100%)`,
+        } as unknown as ViewStyle)
+        : undefined;
+
+    return (
+        <View style={{ flex: 1, backgroundColor: colors.background }}>
+            <Animated.ScrollView
+                onScroll={onScroll}
+                scrollEventThrottle={16}
+                contentContainerStyle={{ paddingBottom: clearance }}
+                showsVerticalScrollIndicator={false}
+            >
+                {summary ? (
+                    <View style={styles.heroWrap}>
+                        <AmbientBackdropGlow height={HERO_HEIGHT} />
+                        <Animated.View style={[StyleSheet.absoluteFill, heroAnimatedStyle]}>
+                            <ImageWithFallback
+                                type="backdrop"
+                                source={{ uri: hero ? cdn + (movie?.backdrop_path ? 'w780' : 'w342') + hero : '' }}
+                                style={StyleSheet.absoluteFill}
+                            />
+                        </Animated.View>
+                        <OpticalLightSweep triggerKey={`${mediaType}:${movieId}`} opacityScale={0.6} />
+                        {Platform.OS === 'web' ? (
+                            <View pointerEvents="none" style={[StyleSheet.absoluteFill, heroScrimWeb]} />
+                        ) : (
+                            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                                <View style={{ flex: 0.8, backgroundColor: 'rgba(8,9,12,0.44)' }} />
+                                <View style={{ flex: 1.2, backgroundColor: 'rgba(8,9,12,0.05)' }} />
+                                <View style={{ flex: 1.0, backgroundColor: colors.background, opacity: 0.96 }} />
+                            </View>
+                        )}
+                    </View>
+                ) : (
+                    <View style={{ height: insets.top + 56 }} />
+                )}
+
+                <View style={styles.body}>
+                    {summary && (
+                        <>
+                            <Text style={[styles.eyebrow, { color: colors.secondary }]}>
+                                {mediaType === 'tv' ? 'SERIES' : 'CINEMA'}
+                            </Text>
+                            <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+                                {title}
+                            </Text>
+                            {!!facts && <Text style={[styles.facts, { color: colors.secondary }]}>{facts}</Text>}
+
+                            <View style={styles.actions}>
+                                <ObsidianButton
+                                    label={existing ? 'In Watchlist' : 'Add to Watchlist'}
+                                    icon={existing ? 'checkmark-circle' : 'add'}
+                                    primary
+                                    selected={!!existing}
+                                    disabled={saving}
+                                    onPress={() => void save()}
+                                    containerStyle={{ flex: 1 }}
+                                />
+                                {!!stills.length && (
+                                    <ObsidianButton
+                                        label={`Stills (${stills.length})`}
+                                        icon="images-outline"
+                                        onPress={() => setGallery(0)}
+                                    />
+                                )}
+                            </View>
+                        </>
+                    )}
+
+                    {loading && !movie && (
+                        <ActivityIndicator accessibilityLabel="Loading title details" color={colors.primary} style={{ marginVertical: 16 }} />
+                    )}
+
+                    {!!failure && (
+                        <Animated.View
+                            entering={reducedMotion ? undefined : FadeIn.duration(180)}
+                            style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}
+                        >
+                            <Text accessibilityLiveRegion="polite" style={{ color: colors.text, fontSize: 13.5, lineHeight: 19 }}>
+                                {failure === 'not-found' || !movie ? messages[failure] : `Showing saved details. ${messages[failure]}`}
+                            </Text>
+                            {failure !== 'invalid' && failure !== 'not-found' && (
+                                <ObsidianButton label="Retry" icon="refresh-outline" onPress={() => setRetry(retry + 1)} />
+                            )}
+                        </Animated.View>
+                    )}
+
+                    {!!notice && (
+                        <Text accessibilityLiveRegion="polite" style={[styles.statusNote, { color: colors.secondary }]}>
+                            {notice}
+                        </Text>
+                    )}
+
+                    {!!movie?.overview && (
+                        <Text style={[styles.overview, { color: colors.text }]}>{movie.overview}</Text>
+                    )}
+
+                    {!!stills.length && (
+                        <View style={styles.section}>
+                            <View style={styles.sectionHead}>
+                                <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>
+                                    Stills
+                                </Text>
+                                <Text style={[styles.sectionMeta, { color: colors.secondary }]}>
+                                    {stills.length} {stills.length === 1 ? 'frame' : 'frames'}
+                                </Text>
+                            </View>
+                            <View style={styles.stillsGrid}>
+                                {stills.slice(0, 3).map((path, index) => (
+                                    <ObsidianPressable
+                                        key={path}
+                                        accessibilityLabel={`Open image ${index + 1}`}
+                                        onPress={() => setGallery(index)}
+                                        containerStyle={styles.stillCell}
+                                    >
+                                        <ImageWithFallback type="backdrop" source={{ uri: `${cdn}w780${path}` }} style={styles.still} />
+                                    </ObsidianPressable>
+                                ))}
+                            </View>
+                        </View>
+                    )}
+
+                    {!!movie?.credits?.cast?.length && (
+                        <View style={styles.section}>
+                            <View style={styles.sectionHead}>
+                                <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>
+                                    Cast
+                                </Text>
+                            </View>
+                            <View style={[styles.castList, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                                {movie.credits.cast.slice(0, 8).map((person, idx) => (
+                                    <Pressable
+                                        key={person.id}
+                                        accessibilityRole="link"
+                                        onPress={() => void Linking.openURL(`https://www.google.com/search?q=${encodeURIComponent(person.name)}`)}
+                                        style={({ pressed }) => [
+                                            styles.castRow,
+                                            idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+                                            pressed && { opacity: 0.7 },
+                                        ]}
+                                    >
+                                        <ImageWithFallback
+                                            type="cast"
+                                            source={{ uri: person.profile_path ? `${cdn}w185${person.profile_path}` : '' }}
+                                            style={styles.castArt}
+                                        />
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={[styles.castName, { color: colors.text }]}>{person.name}</Text>
+                                            <Text style={[styles.castRole, { color: colors.secondary }]} numberOfLines={1}>
+                                                {person.character || 'Cast'}
+                                            </Text>
+                                        </View>
+                                        <Ionicons name="open-outline" size={16} color={colors.secondary} />
+                                    </Pressable>
+                                ))}
+                            </View>
+                        </View>
+                    )}
+                </View>
+            </Animated.ScrollView>
+
+            {/* Floating selective Liquid Glass back control */}
+            <Pressable
+                onPress={onBack}
+                accessibilityRole="button"
+                accessibilityLabel="Back"
+                style={[styles.floatingBackWrap, { top: insets.top + 8 }]}
+            >
+                <GlassSurface style={styles.floatingBack}>
+                    <Ionicons name="chevron-back" size={17} color={colors.text} />
+                    <Text style={[styles.floatingBackText, { color: colors.text }]}>{backLabel}</Text>
+                </GlassSurface>
+            </Pressable>
+
+            {gallery !== undefined && (
+                <TitleGallery
+                    images={stills.map(path => `${cdn}w1280${path}`)}
+                    start={gallery}
+                    title={title}
+                    close={() => setGallery(undefined)}
+                />
+            )}
+        </View>
+    );
+}
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  errorContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  errorText: {
-    fontSize: 18,
-    marginBottom: 20,
-    fontFamily: 'System',
-    fontWeight: '600',
-  },
-  backButton: {
-    position: 'absolute',
-    top: 60,
-    left: 20,
-    zIndex: 10,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    borderRadius: 20,
-    padding: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  backText: {
-    marginLeft: 8,
-    fontFamily: 'System',
-    fontWeight: '600',
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingBottom: 40,
-  },
-  posterContainer: {
-    alignItems: 'center',
-    paddingTop: 20,
-    paddingBottom: 20,
-  },
-  poster: {
-    aspectRatio: 2 / 3,
-    borderRadius: 16,
-    shadowColor: '#00D4FF',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  content: {
-    padding: 24,
-    paddingTop: 0,
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: '700',
-    marginBottom: 16,
-    textAlign: 'center',
-    fontFamily: 'System',
-    lineHeight: 38,
-  },
-  metaInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 24,
-    flexWrap: 'wrap',
-  },
-  year: {
-    fontSize: 16,
-    fontWeight: '600',
-    fontFamily: 'System',
-  },
-  dot: {
-    marginHorizontal: 8,
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  runtime: {
-    fontSize: 16,
-    fontWeight: '500',
-    fontFamily: 'System',
-  },
-  rating: {
-    color: '#FFD700',
-    fontSize: 16,
-    fontWeight: '600',
-    fontFamily: 'System',
-  },
-  watchlistButton: {
-    flexDirection: 'row',
-    padding: 16,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 28,
-    alignSelf: 'stretch',
-    shadowColor: '#00D4FF',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 6,
-  },
-  watchlistText: {
-    fontSize: 17,
-    fontWeight: '600',
-    marginLeft: 10,
-    fontFamily: 'System',
-  },
-  overview: {
-    fontSize: 16,
-    lineHeight: 24,
-    marginBottom: 32,
-    textAlign: 'center',
-    fontFamily: 'System',
-    fontWeight: '400',
-  },
-  section: {
-    marginBottom: 32,
-  },
-  sectionTitle: {
-    fontSize: 24,
-    fontWeight: '700',
-    marginBottom: 16,
-    fontFamily: 'System',
-  },
-  genres: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 10,
-  },
-  genre: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  genreText: {
-    fontSize: 14,
-    fontWeight: '600',
-    fontFamily: 'System',
-  },
-  castMember: {
-    marginRight: 16,
-    alignItems: 'center',
-    width: 80,
-  },
-  castImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    marginBottom: 8,
-  },
-  castName: {
-    fontSize: 12,
-    textAlign: 'center',
-    fontWeight: '600',
-    fontFamily: 'System',
-  },
-  castCharacter: {
-    fontSize: 11,
-    textAlign: 'center',
-    marginTop: 2,
-    fontFamily: 'System',
-    fontWeight: '400',
-  },
-  backdropImage: {
-    width: 280,
-    height: 160,
-    borderRadius: 12,
-    marginRight: 12,
-  },
-  toast: {
-    position: 'absolute',
-    bottom: 40,
-    left: 20,
-    right: 20,
-    padding: 16,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: "#000",
-    shadowOffset: {
-      width: 0,
-      height: 2,
+    heroWrap: {
+        width: '100%',
+        height: HERO_HEIGHT,
+        overflow: 'hidden',
     },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-    elevation: 5,
-    borderWidth: 1,
-    gap: 10,
-  },
-  toastText: {
-    fontSize: 16,
-    fontWeight: '600',
-    fontFamily: 'System',
-  },
+    floatingBackWrap: {
+        position: 'absolute',
+        left: 16,
+        zIndex: 15,
+    },
+    floatingBack: {
+        minHeight: 38,
+        paddingHorizontal: 12,
+        paddingLeft: 8,
+        borderRadius: 10,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    floatingBackText: {
+        fontSize: 13.5,
+        fontWeight: '600',
+        textTransform: 'capitalize',
+    },
+    body: {
+        paddingHorizontal: obsidian.gutter,
+        gap: 10,
+    },
+    eyebrow: {
+        fontSize: 10.5,
+        fontWeight: '600',
+        letterSpacing: 1.2,
+    },
+    title: {
+        fontSize: 28,
+        lineHeight: 32,
+        fontWeight: '700',
+        letterSpacing: -0.8,
+    },
+    facts: {
+        fontSize: 13,
+        fontVariant: ['tabular-nums'],
+    },
+    actions: {
+        flexDirection: 'row',
+        gap: 10,
+        marginTop: 6,
+        marginBottom: 4,
+    },
+    notice: {
+        padding: 14,
+        borderRadius: obsidian.radiusMd,
+        borderWidth: StyleSheet.hairlineWidth,
+        gap: 10,
+    },
+    statusNote: {
+        fontSize: 13,
+    },
+    overview: {
+        fontSize: 14.5,
+        lineHeight: 22,
+        opacity: 0.9,
+    },
+    section: {
+        marginTop: 14,
+        gap: 10,
+    },
+    sectionHead: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        justifyContent: 'space-between',
+    },
+    sectionTitle: {
+        fontSize: 18,
+        fontWeight: '600',
+        letterSpacing: -0.3,
+    },
+    sectionMeta: {
+        fontSize: 12,
+        fontVariant: ['tabular-nums'],
+    },
+    stillsGrid: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    stillCell: {
+        flex: 1,
+    },
+    still: {
+        width: '100%',
+        aspectRatio: 16 / 9,
+        borderRadius: obsidian.radiusSm,
+    },
+    castList: {
+        borderRadius: obsidian.radiusMd,
+        borderWidth: StyleSheet.hairlineWidth,
+        overflow: 'hidden',
+    },
+    castRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        gap: 12,
+        minHeight: 56,
+    },
+    castArt: {
+        width: 40,
+        height: 40,
+        borderRadius: 6,
+    },
+    castName: {
+        fontSize: 14,
+        fontWeight: '600',
+    },
+    castRole: {
+        fontSize: 12,
+        marginTop: 1,
+    },
 });

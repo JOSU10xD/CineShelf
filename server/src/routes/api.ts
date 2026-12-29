@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { classifyAndRecommend } from '../controllers/recommendationController';
 import { getRecommendations, recommend } from '../controllers/recommendController';
-import { tmdbService } from '../services/tmdbService';
+import { metadataError, tmdbService } from '../services/tmdbService';
 import { interpretTaste } from '../controllers/tasteController';
 
 const router = Router();
@@ -37,6 +37,7 @@ router.post('/classify-and-recommend', classifyAndRecommend);
 
 router.get<{ 0: string }>('/metadata/*', async (req, res) => {
     const path = req.params[0];
+    const title = /^(movie|tv)\/[1-9]\d{0,11}$/.test(path);
     const query = typeof req.query.query === 'string' ? req.query.query.trim() : undefined;
     if (query && query.length > 160) {
         res.status(400).json({ error: 'Search query is too long' });
@@ -44,13 +45,21 @@ router.get<{ 0: string }>('/metadata/*', async (req, res) => {
     }
     const request = tmdbService.appMetadata(path, query);
     if (!request) {
-        res.status(404).json({ error: 'Unsupported metadata request' });
+        res.status(400).json({ code: 'INVALID_METADATA_REQUEST' });
         return;
     }
     try {
-        res.json(await request);
-    } catch {
-        res.status(503).json({ error: 'Metadata is temporarily unavailable' });
+        const data = await request;
+        const record = data as { id?: number; title?: string; name?: string; results?: unknown; genres?: unknown } | null;
+        const valid = title
+            ? record?.id === Number(path.split('/')[1]) && typeof (path.startsWith('tv/') ? record?.name : record?.title) === 'string'
+            : Array.isArray(path === 'genre/movie/list' ? record?.genres : record?.results);
+        if (!valid) res.status(502).json({ code: 'METADATA_MALFORMED' });
+        else res.json(data);
+    } catch (error) {
+        const failure = metadataError(error, title);
+        if (failure.retrySeconds) res.set('Retry-After', String(failure.retrySeconds));
+        res.status(failure.status).json({ code: failure.code });
     }
 });
 

@@ -4,31 +4,31 @@ import React, { useEffect } from 'react';
 import {
     Alert,
     BackHandler,
-    useWindowDimensions,
     Image,
     Pressable,
     StyleSheet,
     Text,
     TouchableOpacity,
-    View
+    View,
+    useWindowDimensions,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     runOnJS,
     useAnimatedStyle,
     useSharedValue,
-    withTiming
+    withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { GlassSurface } from './GlassSurface';
+import { useApp } from '../contexts/AppContext';
 import { useDrawer } from '../contexts/DrawerContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
-import { useApp } from '../contexts/AppContext';
+import { GlassSurface } from './GlassSurface';
+import { ObsidianBrandLockup, obsidian } from './ObsidianUI';
 
-// Avatar assets mapping
-const AVATARS: Record<string, any> = {
+const AVATARS: Record<string, { uri: string }> = {
     '1': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-sunglasses_23-2149436188.jpg' },
     '2': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-pink-hair_23-2149436186.jpg' },
     '3': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-glasses_23-2149436190.jpg' },
@@ -38,8 +38,9 @@ const AVATARS: Record<string, any> = {
 export const Drawer = () => {
     const { isOpen, closeDrawer } = useDrawer();
     const { theme, reducedMotion } = useTheme();
+    const { colors } = theme;
     const insets = useSafeAreaInsets();
-    const width = Math.min(useWindowDimensions().width * 0.86, 326);
+    const width = Math.min(useWindowDimensions().width * 0.84, 320);
     const router = useRouter();
     const { user, signOut } = useAuth();
     const { profile } = useUserProfile(user?.uid);
@@ -55,16 +56,15 @@ export const Drawer = () => {
         if (isOpen) {
             zIndex.value = 1000;
             translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 220 });
-            backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 200 });
+            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 200 });
         } else {
-            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 220 }, (finished) => {
-                if (finished) {
-                    zIndex.value = -1;
-                }
+            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 200 }, finished => {
+                if (finished) zIndex.value = -1;
             });
-            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 200 });
+            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
         }
     }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened]);
+
     useEffect(() => {
         if (!isOpen) return;
         const back = BackHandler.addEventListener('hardwareBackPress', () => { closeDrawer(); return true; });
@@ -102,165 +102,129 @@ export const Drawer = () => {
         .failOffsetY([-16, 16])
         .onUpdate(event => {
             translateX.value = Math.max(-width, Math.min(0, event.translationX));
-            backdropOpacity.value = Math.max(0, 0.52 * (1 + translateX.value / width));
+            backdropOpacity.value = Math.max(0, 0.62 * (1 + translateX.value / width));
         })
         .onEnd(event => {
             if (event.translationX < -width * 0.28 || event.velocityX < -550) {
                 runOnJS(closeDrawer)();
             } else {
                 translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
-                backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 180 });
+                backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
             }
         })
         .onFinalize((_event, success) => {
             if (success || !opened.value) return;
             translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
-            backdropOpacity.value = withTiming(0.52, { duration: reducedMotion ? 0 : 180 });
+            backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
         });
 
     const avatarSource = profile?.avatarId ? AVATARS[String(profile.avatarId)] : null;
 
-
     return (
         <>
-            <Animated.View pointerEvents={isOpen ? 'auto' : 'none'} importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'} style={[styles.backdrop, backdropStyle]}>
+            <Animated.View
+                pointerEvents={isOpen ? 'auto' : 'none'}
+                importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
+                style={[styles.backdrop, backdropStyle]}
+            >
                 <Pressable style={StyleSheet.absoluteFill} onPress={closeDrawer} />
             </Animated.View>
 
             <GestureDetector gesture={swipeClose}>
-            <Animated.View
-                pointerEvents={isOpen ? 'auto' : 'none'}
-                accessibilityViewIsModal={isOpen}
-                importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
-                style={[
-                    styles.drawer,
-                    drawerStyle,
-                    { width, borderRightColor: theme.colors.border },
-                ]}
-            >
-                <GlassSurface style={styles.surface}>
-                <View style={[styles.header, { borderBottomColor: theme.colors.border, paddingTop: insets.top + 14 }]}>
-                    <View style={styles.userInfo}>
-                        {user ? (
-                            <>
-                                <View style={styles.avatarContainer}>
-                                    {avatarSource ? (
-                                        <Image source={avatarSource} style={styles.avatar} />
-                                    ) : (
-                                        <View style={[styles.avatarPlaceholder, { backgroundColor: theme.colors.primary }]}>
-                                            <Text style={styles.avatarInitials}>
-                                                {profile?.username?.substring(0, 1).toUpperCase() || 'U'}
-                                            </Text>
+                <Animated.View
+                    pointerEvents={isOpen ? 'auto' : 'none'}
+                    accessibilityViewIsModal={isOpen}
+                    importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
+                    style={[styles.drawer, drawerStyle, { width, borderRightColor: colors.border }]}
+                >
+                    <GlassSurface style={styles.surface}>
+                        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + 14 }]}>
+                            <View style={styles.userInfo}>
+                                {user ? (
+                                    <>
+                                        <View style={[styles.avatarContainer, { borderColor: colors.border }]}>
+                                            {avatarSource ? (
+                                                <Image source={avatarSource} style={styles.avatar} />
+                                            ) : (
+                                                <View style={[styles.avatarPlaceholder, { backgroundColor: colors.elevated }]}>
+                                                    <Text style={[styles.avatarInitials, { color: colors.text }]}>
+                                                        {profile?.username?.substring(0, 1).toUpperCase() || 'C'}
+                                                    </Text>
+                                                </View>
+                                            )}
                                         </View>
-                                    )}
-                                </View>
-                                <View style={styles.userTextContainer}>
-                                    <Text style={[styles.username, { color: theme.colors.text }]} numberOfLines={1}>
-                                        {profile?.username || 'User'}
-                                    </Text>
-                                    <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
-                                        <Text style={[styles.editProfileText, { color: theme.colors.primary }]}>Edit Profile</Text>
-                                    </TouchableOpacity>
-                                </View>
-                            </>
-                        ) : (
-                            <Text style={[styles.headerTitle, { color: theme.colors.primary }]}>CineShelf</Text>
-                        )}
-                    </View>
-                    <Pressable onPress={closeDrawer} style={styles.closeButton} hitSlop={10}>
-                        <Ionicons name="close-circle" size={32} color={theme.colors.text} />
-                    </Pressable>
-                </View>
+                                        <View style={styles.userTextContainer}>
+                                            <Text style={[styles.username, { color: colors.text }]} numberOfLines={1}>
+                                                {profile?.username || 'Collector'}
+                                            </Text>
+                                            <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
+                                                <Text style={[styles.editProfileText, { color: colors.secondary }]}>Edit Profile</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    </>
+                                ) : (
+                                    <ObsidianBrandLockup />
+                                )}
+                            </View>
+                            <Pressable onPress={closeDrawer} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Close navigation">
+                                <Ionicons name="close" size={20} color={colors.secondary} />
+                            </Pressable>
+                        </View>
 
-                {/* Content Section */}
-                <View style={styles.content}>
-                    {user && (
-                        <View style={styles.statsContainer}>
-                            <View style={[styles.statItem, { backgroundColor: theme.colors.background }]}>
-                                <Text style={[styles.statNumber, { color: theme.colors.primary }]}>
-                                    {watchlist.length}
-                                </Text>
-                                <Text style={[styles.statLabel, { color: theme.colors.secondary }]}>
-                                    Movies in Watchlist
-                                </Text>
+                        <View style={styles.content}>
+                            {user && (
+                                <View style={[styles.statItem, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                                    <Text style={[styles.statNumber, { color: colors.primary }]}>{watchlist.length}</Text>
+                                    <Text style={[styles.statLabel, { color: colors.secondary }]}>Titles in Watchlist</Text>
+                                </View>
+                            )}
+
+                            <View style={styles.menuContainer}>
+                                {[
+                                    { label: 'Pick Genres', icon: 'grid-outline' as const, route: '/genre-picker' },
+                                    { label: 'AI Assistant', icon: 'sparkles-outline' as const, route: '/ai-recommend' },
+                                    { label: 'Settings', icon: 'settings-outline' as const, route: '/settings', a11y: 'Open settings' },
+                                    { label: 'About', icon: 'information-circle-outline' as const, route: '/about' },
+                                ].map(item => (
+                                    <Pressable
+                                        key={item.route}
+                                        style={({ pressed }) => [
+                                            styles.menuItem,
+                                            { backgroundColor: pressed ? colors.selection : 'transparent' },
+                                        ]}
+                                        onPress={() => handleNavigation(item.route)}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={item.a11y || item.label}
+                                    >
+                                        <Ionicons name={item.icon} size={20} color={colors.secondary} />
+                                        <Text style={[styles.menuText, { color: colors.text }]}>{item.label}</Text>
+                                    </Pressable>
+                                ))}
                             </View>
                         </View>
-                    )}
 
-                    <View style={styles.menuContainer}>
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.menuItem,
-                                { backgroundColor: pressed ? theme.colors.border : 'transparent' },
-                            ]}
-                            onPress={() => handleNavigation('/genre-picker')}
-                        >
-                            <Ionicons name="grid-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.menuText, { color: theme.colors.text }]}>Pick Genres</Text>
-                        </Pressable>
-
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.menuItem,
-                                { backgroundColor: pressed ? theme.colors.border : 'transparent' },
-                            ]}
-                            onPress={() => handleNavigation('/ai-recommend')}
-                        >
-                            <Ionicons name="sparkles-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.menuText, { color: theme.colors.text }]}>AI Assistant</Text>
-                        </Pressable>
-
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.menuItem,
-                                { backgroundColor: pressed ? theme.colors.border : 'transparent' },
-                            ]}
-                            onPress={() => handleNavigation('/settings')}
-                            accessibilityRole="button" accessibilityLabel="Open settings"
-                        >
-                            <Ionicons name="settings-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.menuText, { color: theme.colors.text }]}>Settings</Text>
-                        </Pressable>
-
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.menuItem,
-                                { backgroundColor: pressed ? theme.colors.border : 'transparent' },
-                            ]}
-                            onPress={() => handleNavigation('/about')}
-                        >
-                            <Ionicons name="information-circle-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.menuText, { color: theme.colors.text }]}>About</Text>
-                        </Pressable>
-                    </View>
-                </View>
-
-                {/* Footer Section */}
-                <View style={[styles.footer, { borderTopColor: theme.colors.border, marginBottom: insets.bottom }]}>
-                    {user ? (
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.logoutButton,
-                                { backgroundColor: pressed ? theme.colors.error + '20' : 'transparent' }
-                            ]}
-                            onPress={handleSignOut}
-                        >
-                            <Ionicons name="log-out-outline" size={24} color={theme.colors.error} />
-                            <Text style={[styles.menuText, { color: theme.colors.error }]}>Sign Out</Text>
-                        </Pressable>
-                    ) : (
-                        <Pressable
-                            style={styles.menuItem}
-                            onPress={() => handleNavigation('/auth')}
-                        >
-                            <Ionicons name="log-in-outline" size={24} color={theme.colors.primary} />
-                            <Text style={[styles.menuText, { color: theme.colors.primary }]}>Sign In</Text>
-                        </Pressable>
-                    )}
-                    <Text style={[styles.versionText, { color: theme.colors.secondary }]}>v1.0.0</Text>
-                </View>
-                </GlassSurface>
-            </Animated.View>
+                        <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: insets.bottom + 14 }]}>
+                            {user ? (
+                                <Pressable
+                                    style={({ pressed }) => [
+                                        styles.menuItem,
+                                        { backgroundColor: pressed ? colors.error + '18' : 'transparent', width: '100%' },
+                                    ]}
+                                    onPress={handleSignOut}
+                                >
+                                    <Ionicons name="log-out-outline" size={20} color={colors.error} />
+                                    <Text style={[styles.menuText, { color: colors.error }]}>Sign Out</Text>
+                                </Pressable>
+                            ) : (
+                                <Pressable style={[styles.menuItem, { width: '100%' }]} onPress={() => handleNavigation('/auth')}>
+                                    <Ionicons name="log-in-outline" size={20} color={colors.primary} />
+                                    <Text style={[styles.menuText, { color: colors.primary }]}>Sign In</Text>
+                                </Pressable>
+                            )}
+                            <Text style={[styles.versionText, { color: colors.secondary }]}>CineShelf · v2.0.0</Text>
+                        </View>
+                    </GlassSurface>
+                </Animated.View>
             </GestureDetector>
         </>
     );
@@ -276,21 +240,25 @@ const styles = StyleSheet.create({
         top: 0,
         left: 0,
         bottom: 0,
-        borderRightWidth: 1,
+        borderRightWidth: StyleSheet.hairlineWidth,
         shadowColor: '#000',
-        shadowOffset: { width: 2, height: 0 },
-        shadowOpacity: 0.25,
-        shadowRadius: 3.84,
-        elevation: 5,
-        paddingTop: 0, // Remove padding top as we handle it in header
+        shadowOffset: { width: 8, height: 0 },
+        shadowOpacity: 0.45,
+        shadowRadius: 20,
+        elevation: 10,
     },
-    surface: { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0 },
+    surface: {
+        flex: 1,
+        borderRadius: 0,
+        borderWidth: 0,
+    },
     header: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        padding: 20,
-        borderBottomWidth: 1,
+        paddingHorizontal: 18,
+        paddingBottom: 16,
+        borderBottomWidth: StyleSheet.hairlineWidth,
     },
     userInfo: {
         flex: 1,
@@ -303,106 +271,61 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
     avatarContainer: {
-        width: 48,
-        height: 48,
-        borderRadius: 24,
+        width: 44,
+        height: 44,
+        borderRadius: obsidian.radiusMd,
+        borderWidth: StyleSheet.hairlineWidth,
         overflow: 'hidden',
     },
-    avatar: {
-        width: '100%',
-        height: '100%',
-    },
+    avatar: { width: '100%', height: '100%' },
     avatarPlaceholder: {
         width: '100%',
         height: '100%',
         justifyContent: 'center',
         alignItems: 'center',
     },
-    avatarInitials: {
-        color: '#fff',
-        fontWeight: 'bold',
-        fontSize: 20,
-    },
-    username: {
-        fontSize: 18,
-        fontWeight: 'bold',
-        fontFamily: 'System',
-        marginBottom: 2,
-    },
-    editProfileText: {
-        fontSize: 12,
-        fontWeight: '600',
-        fontFamily: 'System',
-        marginTop: 2,
-    },
-    email: {
-        fontSize: 12,
-        fontFamily: 'System',
-    },
-    headerTitle: {
-        fontSize: 24,
-        fontWeight: 'bold',
-        fontFamily: 'System',
-    },
+    avatarInitials: { fontWeight: '700', fontSize: 18 },
+    username: { fontSize: 17, fontWeight: '700', letterSpacing: -0.3 },
+    editProfileText: { fontSize: 12, fontWeight: '500', marginTop: 2 },
     closeButton: {
-        padding: 4,
-        marginLeft: 8,
+        minWidth: 44,
+        minHeight: 44,
+        alignItems: 'flex-end',
+        justifyContent: 'center',
     },
     content: {
         flex: 1,
-        paddingVertical: 20,
-    },
-    statsContainer: {
-        paddingHorizontal: 20,
-        marginBottom: 24,
+        paddingVertical: 18,
     },
     statItem: {
-        padding: 16,
-        borderRadius: 12,
-        alignItems: 'center',
+        marginHorizontal: 18,
+        marginBottom: 18,
+        padding: 14,
+        borderRadius: obsidian.radiusMd,
+        borderWidth: StyleSheet.hairlineWidth,
         flexDirection: 'row',
-        gap: 12,
+        alignItems: 'baseline',
+        gap: 10,
     },
     statNumber: {
-        fontSize: 24,
-        fontWeight: 'bold',
-        fontFamily: 'System',
+        fontSize: 22,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
     },
-    statLabel: {
-        fontSize: 14,
-        fontFamily: 'System',
-    },
-    menuContainer: {
-        gap: 4,
-    },
+    statLabel: { fontSize: 13 },
+    menuContainer: { gap: 2 },
     menuItem: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 16,
-        paddingHorizontal: 24,
-        gap: 16,
+        minHeight: 50,
+        paddingHorizontal: 20,
+        gap: 14,
     },
-    logoutButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: 16,
-        paddingHorizontal: 24,
-        gap: 16,
-        width: '100%',
-    },
-    menuText: {
-        fontSize: 16,
-        fontWeight: '500',
-        fontFamily: 'System',
-    },
+    menuText: { fontSize: 15, fontWeight: '500' },
     footer: {
-        paddingVertical: 20,
-        borderTopWidth: 1,
+        paddingTop: 10,
+        borderTopWidth: StyleSheet.hairlineWidth,
         alignItems: 'center',
     },
-    versionText: {
-        fontSize: 12,
-        marginTop: 12,
-    }
+    versionText: { fontSize: 11.5, marginTop: 6 },
 });
-

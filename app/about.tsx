@@ -1,41 +1,47 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import React from 'react';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AmbientBackdropGlow, OpticalLightSweep } from '../components/ObsidianEffects';
+import { obsidian } from '../components/ObsidianUI';
 import { useTheme } from '../contexts/ThemeContext';
 
 export default function About() {
     const { theme } = useTheme();
+    const { colors } = theme;
     const router = useRouter();
     const insets = useSafeAreaInsets();
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.headerBackground, paddingTop: insets.top + 12 }]}>
-                <Pressable onPress={() => router.back()} style={styles.backButton}>
-                    <Ionicons name="close" size={24} color={theme.colors.headerText} />
+        <View style={[styles.container, { backgroundColor: colors.background }]}>
+            <AmbientBackdropGlow height={220} />
+            <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + 8 }]}>
+                <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Close">
+                    <Ionicons name="close" size={22} color={colors.text} />
                 </Pressable>
-                <Text style={[styles.headerTitle, { color: theme.colors.headerText }]}>About</Text>
-                <View style={{ width: 24 }} />
+                <Text style={[styles.headerTitle, { color: colors.text }]}>About</Text>
+                <View style={{ width: 44 }} />
             </View>
 
-            <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
-                <View style={[styles.logoContainer, { backgroundColor: theme.colors.card }]}>
-                    <Ionicons name="film-outline" size={64} color={theme.colors.primary} />
+            <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}>
+                <View style={[styles.logoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <OpticalLightSweep opacityScale={0.75} />
+                    <Image source={require('../assets/images/cineshelf-icon.png')} style={styles.iconImage} contentFit="cover" />
                 </View>
 
-                <Text style={[styles.appName, { color: theme.colors.text }]}>CineShelf</Text>
-                <Text style={[styles.version, { color: theme.colors.secondary }]}>Version 1.0.0</Text>
+                <Text style={[styles.appName, { color: colors.text }]}>CineShelf</Text>
+                <Text style={[styles.version, { color: colors.secondary }]}>Version 2.0.0 · Obsidian Edition</Text>
 
-                <Text style={[styles.description, { color: theme.colors.text }]}>
-                    CineShelf is your personal movie collection manager. Discover new films, keep track of what you want to watch, and organize your favorites.
+                <Text style={[styles.description, { color: colors.text }]}>
+                    CineShelf is your personal cinema and television companion. Discover tailored films, curate your Watchlist with precision, and keep your collection accessible everywhere.
                 </Text>
 
-                <View style={[styles.infoCard, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-
-                    <Text style={[styles.infoText, { color: theme.colors.text }]}>
-                        Film and television metadata provided by TMDb.
+                <View style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <Text style={[styles.infoTitle, { color: colors.text }]}>Catalog Attribution</Text>
+                    <Text style={[styles.infoText, { color: colors.secondary }]}>
+                        Film and television metadata, stills, and cast credits provided by TMDb.
                     </Text>
                 </View>
             </ScrollView>
@@ -44,76 +50,58 @@ export default function About() {
 }
 
 const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-    },
+    container: { flex: 1 },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingBottom: 20,
-        paddingHorizontal: 20,
-        borderBottomWidth: 1,
+        paddingBottom: 10,
+        paddingHorizontal: 12,
+        borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: 'bold',
-        fontFamily: 'System',
-    },
-    backButton: {
-        padding: 4,
-    },
+    headerTitle: { fontSize: 16, fontWeight: '600' },
+    backButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     content: {
-        flex: 1,
         alignItems: 'center',
-        padding: 40,
+        paddingHorizontal: obsidian.gutter,
+        paddingTop: 32,
     },
-    logoContainer: {
-        width: 120,
-        height: 120,
-        borderRadius: 60,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginBottom: 24,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8,
-        elevation: 5,
+    logoCard: {
+        padding: 10,
+        borderRadius: 24,
+        borderWidth: StyleSheet.hairlineWidth,
+        marginBottom: 20,
+        overflow: 'hidden',
+    },
+    iconImage: {
+        width: 84,
+        height: 84,
+        borderRadius: 18,
     },
     appName: {
-        fontSize: 32,
-        fontWeight: '800',
-        marginBottom: 8,
-        fontFamily: 'System',
+        fontSize: 28,
+        fontWeight: '700',
+        letterSpacing: -0.7,
+        marginBottom: 4,
     },
     version: {
-        fontSize: 16,
-        marginBottom: 32,
-        fontFamily: 'System',
+        fontSize: 13,
+        marginBottom: 24,
     },
     description: {
-        fontSize: 16,
+        fontSize: 15,
         textAlign: 'center',
-        lineHeight: 24,
-        marginBottom: 40,
-        fontFamily: 'System',
+        lineHeight: 23,
+        opacity: 0.9,
+        marginBottom: 28,
     },
     infoCard: {
         width: '100%',
-        padding: 20,
-        borderRadius: 16,
-        borderWidth: 1,
+        padding: 16,
+        borderRadius: obsidian.radiusMd,
+        borderWidth: StyleSheet.hairlineWidth,
+        gap: 4,
     },
-    infoTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-        marginBottom: 8,
-        fontFamily: 'System',
-    },
-    infoText: {
-        fontSize: 14,
-        lineHeight: 20,
-        fontFamily: 'System',
-    },
+    infoTitle: { fontSize: 14, fontWeight: '600' },
+    infoText: { fontSize: 13, lineHeight: 19 },
 });

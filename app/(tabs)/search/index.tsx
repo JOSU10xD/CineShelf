@@ -1,386 +1,517 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     FlatList,
     Keyboard,
+    Platform,
+    Pressable,
     StyleSheet,
     Text,
     TextInput,
-    TouchableOpacity,
     View,
 } from 'react-native';
+import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GlassSurface } from '../../../components/GlassSurface';
 import { ImageWithFallback } from '../../../components/ImageWithFallback';
-import { Toast } from '../../../components/Toast';
+import {
+    ObsidianBookmarkButton,
+    ObsidianHeader,
+    ObsidianPressable,
+    obsidian,
+    useRailClearance,
+} from '../../../components/ObsidianUI';
 import { useApp, useSearchState } from '../../../contexts/AppContext';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { isMediaType, mediaKey } from '../../../services/mediaIdentity';
-import { tmdbService } from '../../../services/tmdb';
+import { rememberTitle, tmdbService } from '../../../services/tmdb';
 import { TMDBSearchResult } from '../../../types/tmdb';
 
+const RECENTS_KEY = '@cineshelf/v1/recent_searches';
+const MAX_RECENTS = 6;
+
 export default function SearchScreen() {
-    const [query, setQuery] = useState('');
-    const [suggestions, setSuggestions] = useState<TMDBSearchResult[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [searchError, setSearchError] = useState(false);
-    const [searching, setSearching] = useState(false);
     const { searchState, updateSearchState } = useSearchState();
-    const { addToWatchlist, removeFromWatchlist, watchlist } = useApp();
+    const [query, setQuery] = useState(searchState.query);
+    const [loading, setLoading] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const [notice, setNotice] = useState('');
+    const [inputFocus, setInputFocus] = useState(false);
+    const [dropdownOpen, setDropdownOpen] = useState(true);
+    const [recents, setRecents] = useState<string[]>([]);
+    const [retry, setRetry] = useState(0);
+
     const focused = useIsFocused();
-    const { theme } = useTheme();
+    const insets = useSafeAreaInsets();
+    const { watchlist, addToWatchlist, removeFromWatchlist } = useApp();
+    const { theme: { colors }, reducedMotion } = useTheme();
+    const clearance = useRailClearance();
     const router = useRouter();
-
-    const [toastVisible, setToastVisible] = useState(false);
-    const [toastMessage, setToastMessage] = useState('');
-
-    const showToast = (message: string) => {
-        setToastMessage(message);
-        setToastVisible(true);
-    };
-
-    const request = useRef<AbortController | null>(null);
     const pending = useRef(new Set<string>());
-    const [suggest, setSuggest] = useState(false);
+    const inputRef = useRef<TextInput>(null);
+    const term = query.trim();
 
     useEffect(() => {
-        if (!focused || !suggest || query.trim().length < 3) return;
-        const controller = new AbortController();
-        const timer = setTimeout(async () => {
-            const result = await tmdbService.getSuggestions(query.trim(), controller.signal);
-            if (!controller.signal.aborted) setSuggestions(result);
-        }, 300);
-        return () => { clearTimeout(timer); controller.abort(); };
-    }, [query, focused, suggest]);
-
-    useEffect(() => {
-        if (!focused) return;
-        return () => {
-            request.current?.abort();
-            setLoading(false);
-            setSuggest(false);
-            setSuggestions([]);
-        };
-    }, [focused]);
-
-    const changeQuery = (value: string) => {
-        request.current?.abort();
-        setLoading(false);
-        setQuery(value);
-        setSuggestions([]);
-        setSuggest(true);
-        setSearching(false);
-    };
-
-    const handleSearch = async () => {
-        const text = query.trim();
-        if (!text) return;
-        request.current?.abort();
-        const controller = new AbortController();
-        request.current = controller;
-        setLoading(true);
-        setSearchError(false);
-        setSearching(true);
-        setSuggestions([]);
-        setSuggest(false);
-        Keyboard.dismiss();
-        try {
-            const results = await tmdbService.searchMovies(text, controller.signal);
-            if (!controller.signal.aborted) updateSearchState({ results, query: text });
-        } catch {
-            if (!controller.signal.aborted) setSearchError(true);
-        } finally {
-            if (!controller.signal.aborted) setLoading(false);
+        if (searchState.query && searchState.query !== query && !inputFocus) {
+            setQuery(searchState.query);
         }
-    };
+    }, [searchState.query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const handleSuggestionSelect = (item: TMDBSearchResult) => {
-        setSuggest(false);
-        setQuery(item.title || item.name || '');
-        setSuggestions([]);
-        router.push({
-            pathname: `/movie/${item.id}`,
-            params: { type: item.media_type }
-        } as any);
-    };
-
-    const handleMovieSelect = (movie: TMDBSearchResult) => {
-        updateSearchState({ selectedMovie: movie });
-        router.push({
-            pathname: `/movie/${movie.id}`,
-            params: { type: movie.media_type }
-        } as any);
-    };
-
-    const isInWatchlist = (movie: TMDBSearchResult) => (
-        isMediaType(movie.media_type) && watchlist.some(item => item.key === mediaKey(movie.media_type, movie.id))
-    );
-
-    const handleWatchlistToggle = async (item: TMDBSearchResult) => {
-        if (!isMediaType(item.media_type)) return;
-        const key = mediaKey(item.media_type, item.id);
-        if (pending.current.has(key)) return;
-        pending.current.add(key);
-        try {
-            if (isInWatchlist(item)) {
-                await removeFromWatchlist(item.id, item.media_type);
-                showToast('Removed from Watchlist');
-            } else {
-                await addToWatchlist(item);
-                showToast('Added to Watchlist');
+    useEffect(() => {
+        let active = true;
+        void AsyncStorage.getItem(RECENTS_KEY).then(raw => {
+            if (!active || !raw) return;
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) setRecents(parsed.filter(x => typeof x === 'string'));
+            } catch {
+                // Ignore corrupt recent search payload
             }
+        }).catch(() => {});
+        return () => { active = false; };
+    }, []);
+
+    const recordRecent = useCallback((value: string) => {
+        const clean = value.trim();
+        if (clean.length < 2) return;
+        setRecents(prev => {
+            const next = [clean, ...prev.filter(item => item.toLowerCase() !== clean.toLowerCase())].slice(0, MAX_RECENTS);
+            void AsyncStorage.setItem(RECENTS_KEY, JSON.stringify(next)).catch(() => {});
+            return next;
+        });
+    }, []);
+
+    useEffect(() => {
+        if (!focused || term.length < 2) {
+            setLoading(false);
+            return;
+        }
+        const controller = new AbortController();
+        setLoading(true);
+        const timer = setTimeout(() => {
+            if (controller.signal.aborted) return;
+            setFailed(false);
+            void tmdbService.searchMovies(term, controller.signal).then(
+                results => {
+                    if (!controller.signal.aborted) {
+                        updateSearchState({ results, query: term });
+                    }
+                },
+                () => {
+                    if (!controller.signal.aborted) setFailed(true);
+                },
+            ).finally(() => {
+                if (!controller.signal.aborted) setLoading(false);
+            });
+        }, 280);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [focused, term, retry, updateSearchState]);
+
+    const saved = useMemo(() => {
+        return watchlist.flatMap(item => {
+            const type = item.media_type;
+            if (!isMediaType(type) || (term && !item.title.toLowerCase().includes(term.toLowerCase()))) return [];
+            const result: TMDBSearchResult = {
+                id: Number(item.movieId),
+                title: item.title,
+                media_type: type,
+                poster_path: item.posterPath ?? null,
+                first_air_date: item.first_air_date,
+                release_date: item.release_date,
+                vote_average: item.vote_average ?? 0,
+            };
+            return [result];
+        });
+    }, [watchlist, term]);
+
+    // Keep previous matching results visible while new query refreshes to prevent layout jump or flicker
+    const results = useMemo(() => {
+        if (!term) return saved;
+        if (searchState.query === term) return searchState.results;
+        const staleMatches = searchState.results.filter(item =>
+            (item.title || item.name || '').toLowerCase().includes(term.toLowerCase()),
+        );
+        return staleMatches.length ? staleMatches : saved;
+    }, [term, searchState.query, searchState.results, saved]);
+
+    const toggle = async (item: TMDBSearchResult, selected: boolean) => {
+        const id = mediaKey(item.media_type, item.id);
+        if (pending.current.has(id)) return;
+        pending.current.add(id);
+        try {
+            if (selected) await removeFromWatchlist(item.id, item.media_type);
+            else await addToWatchlist(item);
+            setNotice(selected ? 'Removed from Watchlist' : 'Saved to Watchlist');
         } catch {
-            showToast('Couldn?t save the watchlist change');
+            setNotice('Could not save the Watchlist change.');
         } finally {
-            pending.current.delete(key);
+            pending.current.delete(id);
         }
     };
 
-    const renderSuggestion = ({ item }: { item: TMDBSearchResult }) => (
-        <TouchableOpacity
-            style={[styles.suggestionItem, { borderBottomColor: theme.colors.border }]}
-            onPress={() => handleSuggestionSelect(item)}
-        >
-            <Text style={[styles.suggestionText, { color: theme.colors.text }]}>{item.title || item.name}</Text>
-            <Text style={[styles.suggestionType, { color: theme.colors.primary }]}>
-                {item.media_type === 'movie' ? 'Movie' : 'TV'}
-            </Text>
-        </TouchableOpacity>
-    );
-
-    const renderMovie = ({ item }: { item: TMDBSearchResult }) => {
-        const inList = isInWatchlist(item);
-        return (
-            <TouchableOpacity
-                style={[styles.movieCard, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}
-                onPress={() => handleMovieSelect(item)}
-                activeOpacity={0.85}
-            >
-                <ImageWithFallback
-                    source={{ uri: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : '' }}
-                    style={styles.poster}
-                    type="poster"
-                />
-                <View style={styles.movieInfo}>
-                    <Text style={[styles.movieTitle, { color: theme.colors.text }]}>{item.title || item.name}</Text>
-                    <Text style={[styles.movieYear, { color: theme.colors.secondary }]}>
-                        {item.release_date ? new Date(item.release_date).getFullYear() :
-                            item.first_air_date ? new Date(item.first_air_date).getFullYear() : 'N/A'}
-                    </Text>
-                    <Text style={[styles.movieType, { color: theme.colors.primary }]}>
-                        {item.media_type === 'movie' ? 'Movie' : 'TV Series'}
-                    </Text>
-                </View>
-                <TouchableOpacity
-                    style={[
-                        styles.watchlistButton,
-                        inList && { backgroundColor: theme.colors.primary, borderRadius: 12, padding: 8 }
-                    ]}
-                    onPress={() => handleWatchlistToggle(item)}
-                >
-                    <Ionicons
-                        name={inList ? "bookmark" : "bookmark-outline"}
-                        size={24}
-                        color={inList ? "#fff" : theme.colors.text}
-                    />
-                </TouchableOpacity>
-            </TouchableOpacity>
-        );
+    const openTitle = (item: TMDBSearchResult) => {
+        if (term.length >= 2) recordRecent(term);
+        Keyboard.dismiss();
+        rememberTitle(item);
+        router.push({ pathname: '/search/title/[id]', params: { id: String(item.id), type: item.media_type } });
     };
+
+    const watchlistKeys = useMemo(() => new Set(watchlist.map(entry => entry.key)), [watchlist]);
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <View style={styles.searchContainer}>
+        <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top + 12 }]}>
+            <ObsidianHeader
+                title="Search"
+                right={
+                    !dropdownOpen ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Show suggestions"
+                            onPress={() => setDropdownOpen(true)}
+                            style={styles.collapseBtn}
+                        >
+                            <Text style={{ color: colors.secondary, fontSize: 12.5, fontWeight: '600' }}>Suggestions</Text>
+                        </Pressable>
+                    ) : undefined
+                }
+            />
+
+            <View
+                style={[
+                    styles.field,
+                    {
+                        backgroundColor: colors.card,
+                        borderColor: inputFocus ? colors.rim : colors.border,
+                    },
+                ]}
+            >
+                <Ionicons name="search-outline" size={18} color={inputFocus ? colors.primary : colors.secondary} />
                 <TextInput
+                    ref={inputRef}
+                    accessibilityLabel="Search films and series"
                     style={[
-                        styles.searchInput,
-                        {
-                            backgroundColor: theme.colors.card,
-                            color: theme.colors.text,
-                            borderColor: theme.colors.border
-                        }
+                        styles.input,
+                        { color: colors.text },
+                        Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as object),
                     ]}
-                    placeholder="Search movies or TV shows..."
-                    placeholderTextColor={theme.colors.secondary}
+                    placeholder="Films, series, or titles"
+                    placeholderTextColor={colors.secondary}
                     value={query}
-                    onChangeText={changeQuery}
-                    onSubmitEditing={handleSearch}
+                    maxLength={160}
+                    onChangeText={value => {
+                        setQuery(value);
+                        setFailed(false);
+                        setDropdownOpen(true);
+                        if (!value.trim()) updateSearchState({ query: '', results: [] });
+                    }}
+                    onFocus={() => {
+                        setInputFocus(true);
+                        setDropdownOpen(true);
+                    }}
+                    onBlur={() => setInputFocus(false)}
+                    onSubmitEditing={() => {
+                        if (term.length >= 2) recordRecent(term);
+                        Keyboard.dismiss();
+                        setRetry(value => value + 1);
+                    }}
                     returnKeyType="search"
                 />
-                <TouchableOpacity
-                    style={[styles.searchButton, { backgroundColor: theme.colors.primary }]}
-                    onPress={handleSearch}
-                    accessibilityRole="button" accessibilityLabel="Search titles"
-                >
-                    <Ionicons name="search" size={20} color="#fff" />
-                </TouchableOpacity>
+                {loading && <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 4 }} />}
+                {!!query && (
+                    <Pressable
+                        style={styles.target}
+                        accessibilityLabel="Clear search"
+                        accessibilityRole="button"
+                        onPress={() => {
+                            setQuery('');
+                            setFailed(false);
+                            updateSearchState({ query: '', results: [] });
+                            inputRef.current?.focus();
+                        }}
+                    >
+                        <Ionicons name="close-circle" size={18} color={colors.secondary} />
+                    </Pressable>
+                )}
             </View>
 
-            {suggest && suggestions.length > 0 && (
-                <View style={[styles.suggestionsContainer, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-                    <FlatList
-                        data={suggestions}
-                        renderItem={renderSuggestion}
-                        keyExtractor={(item) => mediaKey(item.media_type, item.id)}
-                        keyboardShouldPersistTaps="handled"
-                        style={styles.suggestionsList}
-                    />
-                </View>
+            {!!notice && (
+                <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.secondary }]}>
+                    {notice}
+                </Text>
+            )}
+            {failed && (
+                <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.secondary }]}>
+                    Search is temporarily unavailable. Showing saved matches.
+                </Text>
             )}
 
-            {loading && (
-                <View style={styles.loadingContainer}>
-                    <ActivityIndicator size="large" color={theme.colors.primary} />
-                </View>
-            )}
+            {dropdownOpen && (
+                <Animated.View
+                    entering={reducedMotion ? undefined : FadeIn.duration(160)}
+                    exiting={reducedMotion ? undefined : FadeOut.duration(120)}
+                    layout={reducedMotion ? undefined : LinearTransition.springify().damping(24).stiffness(300)}
+                    style={styles.dropdownWrap}
+                >
+                    <GlassSurface sweep style={[styles.dropdown, { marginBottom: clearance }]}>
+                        {!term && recents.length > 0 && (
+                            <View style={[styles.recentsSection, { borderBottomColor: colors.border }]}>
+                                <View style={styles.dropdownHead}>
+                                    <Text style={[styles.dropdownEyebrow, { color: colors.secondary }]}>RECENT</Text>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel="Clear recent searches"
+                                        onPress={() => {
+                                            setRecents([]);
+                                            void AsyncStorage.removeItem(RECENTS_KEY).catch(() => {});
+                                        }}
+                                        hitSlop={8}
+                                    >
+                                        <Text style={{ color: colors.secondary, fontSize: 11.5 }}>Clear</Text>
+                                    </Pressable>
+                                </View>
+                                <View style={styles.recentChips}>
+                                    {recents.map(item => (
+                                        <ObsidianPressable
+                                            key={item}
+                                            onPress={() => {
+                                                setQuery(item);
+                                                setDropdownOpen(true);
+                                            }}
+                                            style={[
+                                                styles.recentChip,
+                                                { backgroundColor: colors.elevated, borderColor: colors.border },
+                                            ]}
+                                        >
+                                            <Ionicons name="time-outline" size={13} color={colors.secondary} />
+                                            <Text style={[styles.recentText, { color: colors.text }]}>{item}</Text>
+                                        </ObsidianPressable>
+                                    ))}
+                                </View>
+                            </View>
+                        )}
 
-            {searching && !loading && (
-                <FlatList
-                    data={searchError ? [] : searchState.results}
-                    renderItem={renderMovie}
-                    keyExtractor={(item) => mediaKey(item.media_type, item.id)}
-                    style={styles.resultsList}
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={styles.resultsContent}
-                    ListEmptyComponent={<Text accessibilityLiveRegion="polite" style={{ color: theme.colors.secondary }}>
-                        {searchError ? 'Search is temporarily unavailable. Try again.' : 'No films or series matched.'}
-                    </Text>}
-                />
-            )}
+                        <View style={[styles.dropdownHead, { borderBottomColor: colors.border, backgroundColor: colors.elevated + '66' }]}>
+                            <Text accessibilityRole="header" style={[styles.dropdownEyebrow, { color: colors.secondary }]}>
+                                {term ? 'SUGGESTIONS' : 'SAVED TITLES'}
+                            </Text>
+                            <View style={styles.headRight}>
+                                <Text style={[styles.countText, { color: colors.secondary }]}>
+                                    {results.length} {results.length === 1 ? 'title' : 'titles'}
+                                </Text>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Dismiss suggestions"
+                                    onPress={() => {
+                                        Keyboard.dismiss();
+                                        setDropdownOpen(false);
+                                    }}
+                                    hitSlop={8}
+                                    style={styles.dismissBtn}
+                                >
+                                    <Ionicons name="chevron-up" size={16} color={colors.secondary} />
+                                </Pressable>
+                            </View>
+                        </View>
 
-            {!searching && (
-                <View style={styles.placeholder}>
-                    <Ionicons name="film-outline" size={64} color={theme.colors.border} />
-                    <Text style={[styles.placeholderText, { color: theme.colors.secondary }]}>
-                        Search for movies and TV shows to add to your watchlist
-                    </Text>
-                </View>
+                        <FlatList
+                            data={results}
+                            keyboardShouldPersistTaps="handled"
+                            keyExtractor={item => mediaKey(item.media_type, item.id)}
+                            initialNumToRender={8}
+                            windowSize={5}
+                            showsVerticalScrollIndicator={false}
+                            ListEmptyComponent={
+                                <View style={styles.emptyBox}>
+                                    <Text style={{ color: colors.secondary, fontSize: 13.5 }}>
+                                        {loading
+                                            ? 'Searching catalog…'
+                                            : term.length >= 2
+                                                ? 'No films or series matched.'
+                                                : 'Start typing a film or series title.'}
+                                    </Text>
+                                </View>
+                            }
+                            renderItem={({ item }) => {
+                                const selected = watchlistKeys.has(mediaKey(item.media_type, item.id));
+                                const title = item.title || item.name || 'Untitled';
+                                const year = (item.release_date || item.first_air_date)?.slice(0, 4);
+                                return (
+                                    <View style={[styles.row, { borderBottomColor: colors.border }]}>
+                                        <Pressable
+                                            style={({ pressed }) => [styles.result, pressed && { opacity: 0.72 }]}
+                                            accessibilityRole="button"
+                                            onPress={() => openTitle(item)}
+                                        >
+                                            <ImageWithFallback
+                                                source={{ uri: item.poster_path ? 'https://image.tmdb.org/t/p/w185' + item.poster_path : '' }}
+                                                style={styles.poster}
+                                            />
+                                            <View style={styles.caption}>
+                                                <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
+                                                    {title}
+                                                </Text>
+                                                <Text style={[styles.meta, { color: colors.secondary }]}>
+                                                    {[item.media_type === 'tv' ? 'Series' : 'Film', year].filter(Boolean).join(' · ')}
+                                                </Text>
+                                            </View>
+                                        </Pressable>
+                                        <ObsidianBookmarkButton
+                                            compact
+                                            saved={selected}
+                                            label={`${selected ? 'Remove' : 'Save'} ${title}`}
+                                            onPress={() => void toggle(item, selected)}
+                                        />
+                                    </View>
+                                );
+                            }}
+                        />
+                    </GlassSurface>
+                </Animated.View>
             )}
-
-            <Toast visible={toastVisible} message={toastMessage} onHide={() => setToastVisible(false)} />
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    container: {
+    screen: {
         flex: 1,
-        padding: 16,
+        paddingHorizontal: obsidian.gutter,
     },
-    searchContainer: {
-        flexDirection: 'row',
-        marginBottom: 16,
-    },
-    searchInput: {
-        flex: 1,
-        padding: 12,
-        borderRadius: 16,
-        marginRight: 12,
-        fontSize: 16,
-        borderWidth: 1,
-        fontFamily: 'System',
-    },
-    searchButton: {
-        padding: 12,
-        borderRadius: 16,
+    collapseBtn: {
+        minHeight: 44,
         justifyContent: 'center',
+        paddingHorizontal: 4,
+    },
+    field: {
+        flexDirection: 'row',
         alignItems: 'center',
-        minWidth: 50,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.2,
-        shadowRadius: 4,
-        elevation: 3,
+        gap: 10,
+        minHeight: 48,
+        paddingHorizontal: 14,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: obsidian.radiusMd,
+        marginBottom: 10,
     },
-    suggestionsContainer: {
-        borderRadius: 16,
-        maxHeight: 200,
-        marginBottom: 16,
-        borderWidth: 1,
-        overflow: 'hidden',
+    input: {
+        flex: 1,
+        fontSize: 15.5,
+        paddingVertical: 10,
+        minHeight: 44,
     },
-    suggestionsList: {
+    target: {
+        minWidth: 44,
+        minHeight: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: -8,
+    },
+    status: {
+        marginBottom: 8,
+        fontSize: 13,
+        lineHeight: 18,
+    },
+    dropdownWrap: {
         flex: 1,
     },
-    suggestionItem: {
+    dropdown: {
+        flexShrink: 1,
+        borderRadius: obsidian.radiusLg,
+    },
+    recentsSection: {
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        paddingBottom: 10,
+    },
+    dropdownHead: {
         flexDirection: 'row',
+        alignItems: 'center',
         justifyContent: 'space-between',
-        padding: 16,
-        borderBottomWidth: 1,
+        paddingHorizontal: 14,
+        paddingVertical: 9,
+        borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    suggestionText: {
-        fontSize: 16,
-        fontFamily: 'System',
-    },
-    suggestionType: {
-        fontSize: 14,
+    dropdownEyebrow: {
+        fontSize: 10.5,
         fontWeight: '600',
-        fontFamily: 'System',
+        letterSpacing: 1.1,
     },
-    loadingContainer: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    resultsList: {
-        flex: 1,
-    },
-    resultsContent: {
-        paddingBottom: 16,
-    },
-    movieCard: {
+    headRight: {
         flexDirection: 'row',
-        borderRadius: 16,
-        marginBottom: 16,
-        padding: 12,
         alignItems: 'center',
-        borderWidth: 1,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.1,
-        shadowRadius: 4,
-        elevation: 2,
+        gap: 10,
+    },
+    countText: {
+        fontSize: 11.5,
+        fontVariant: ['tabular-nums'],
+    },
+    dismissBtn: {
+        minWidth: 28,
+        minHeight: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    recentChips: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        paddingHorizontal: 14,
+        paddingTop: 10,
+    },
+    recentChip: {
+        minHeight: 34,
+        paddingHorizontal: 10,
+        borderRadius: obsidian.radiusSm,
+        borderWidth: StyleSheet.hairlineWidth,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    recentText: {
+        fontSize: 12.5,
+        fontWeight: '500',
+    },
+    row: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        gap: 8,
+    },
+    result: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        minHeight: 54,
     },
     poster: {
-        width: 60,
-        height: 90,
-        borderRadius: 12,
+        width: 36,
+        height: 54,
+        borderRadius: 4,
     },
-    movieInfo: {
+    caption: {
         flex: 1,
-        marginLeft: 16,
+        gap: 3,
     },
-    movieTitle: {
-        fontSize: 16,
-        fontWeight: 'bold',
-        marginBottom: 4,
-        fontFamily: 'System',
-    },
-    movieYear: {
-        fontSize: 14,
-        marginBottom: 4,
-        fontFamily: 'System',
-    },
-    movieType: {
-        fontSize: 12,
+    title: {
+        fontSize: 15,
+        lineHeight: 19,
         fontWeight: '600',
-        fontFamily: 'System',
+        letterSpacing: -0.2,
     },
-    watchlistButton: {
-        padding: 8,
+    meta: {
+        fontSize: 12,
+        lineHeight: 16,
     },
-    placeholder: {
-        flex: 1,
-        justifyContent: 'center',
+    emptyBox: {
+        padding: 24,
         alignItems: 'center',
-        paddingHorizontal: 40,
-    },
-    placeholderText: {
-        fontSize: 16,
-        textAlign: 'center',
-        marginTop: 16,
-        fontFamily: 'System',
-        lineHeight: 24,
     },
 });

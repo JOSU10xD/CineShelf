@@ -1,63 +1,219 @@
 import { Ionicons } from '@expo/vector-icons';
+import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { PlatformPressable } from '@react-navigation/elements';
+import { useLinkBuilder } from '@react-navigation/native';
+import * as Haptics from 'expo-haptics';
 import { Tabs } from 'expo-router';
-import React from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
-import { GlassSurface } from '../../components/GlassSurface';
+import React, { useEffect, useState } from 'react';
+import { Keyboard, LayoutChangeEvent, Platform, StyleSheet, Text } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useDrawer } from '../../contexts/DrawerContext';
+import { GlassSurface } from '../../components/GlassSurface';
+import { BottomScrim, obsidian } from '../../components/ObsidianUI';
 import { useTheme } from '../../contexts/ThemeContext';
+
+const items = {
+    discover: { title: 'Discover', icon: 'compass-outline', activeIcon: 'compass' },
+    search: { title: 'Search', icon: 'search-outline', activeIcon: 'search' },
+    watchlist: { title: 'Watchlist', icon: 'bookmark-outline', activeIcon: 'bookmark' },
+    you: { title: 'You', icon: 'person-outline', activeIcon: 'person' },
+} as const;
+
+const tabOrder: (keyof typeof items)[] = ['discover', 'search', 'watchlist', 'you'];
+
+function TabIcon({
+    name,
+    color,
+    selected,
+    reducedMotion,
+}: {
+    name: React.ComponentProps<typeof Ionicons>['name'];
+    color: string;
+    selected: boolean;
+    reducedMotion: boolean;
+}) {
+    const scale = useSharedValue(1);
+    useEffect(() => {
+        if (!selected || reducedMotion) return;
+        scale.value = withSequence(
+            withTiming(0.88, { duration: 70 }),
+            withSpring(1.08, obsidian.springSnappy),
+            withSpring(1, obsidian.springSnappy),
+        );
+    }, [selected, reducedMotion, scale]);
+
+    const animStyle = useAnimatedStyle(() => ({
+        transform: [{ scale: scale.value }],
+    }));
+
+    return (
+        <Animated.View style={animStyle}>
+            <Ionicons name={name} color={color} size={19} />
+        </Animated.View>
+    );
+}
+
+function ObsidianRail({ state, navigation }: BottomTabBarProps) {
+    const { theme, reducedMotion } = useTheme();
+    const { colors } = theme;
+    const insets = useSafeAreaInsets();
+    const { buildHref } = useLinkBuilder();
+    const [keyboard, setKeyboard] = useState(false);
+    const [railWidth, setRailWidth] = useState(0);
+
+    const visibleRoutes = state.routes.filter(r => r.name in items);
+    const activeRoute = state.routes[state.index];
+    const activeVisibleIndex = Math.max(0, visibleRoutes.findIndex(r => r.key === activeRoute?.key));
+    const slotWidth = railWidth > 8 ? (railWidth - 8) / Math.max(1, visibleRoutes.length) : 0;
+
+    const indicatorX = useSharedValue(0);
+
+    useEffect(() => {
+        if (slotWidth <= 0) return;
+        const target = activeVisibleIndex * slotWidth;
+        indicatorX.value = reducedMotion ? target : withSpring(target, obsidian.springSnappy);
+    }, [activeVisibleIndex, slotWidth, reducedMotion, indicatorX]);
+
+    useEffect(() => {
+        if (Platform.OS === 'web') return;
+        const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboard(true));
+        const hide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboard(false));
+        return () => { show.remove(); hide.remove(); };
+    }, []);
+
+    const indicatorStyle = useAnimatedStyle(() => ({
+        transform: [{ translateX: indicatorX.value }],
+    }));
+
+    if (keyboard) return null;
+
+    const handleLayout = (e: LayoutChangeEvent) => {
+        const nextWidth = e.nativeEvent.layout.width;
+        if (Math.abs(nextWidth - railWidth) > 1) setRailWidth(nextWidth);
+    };
+
+    return (
+        <>
+            <BottomScrim />
+            <GlassSurface
+                sweep
+                onLayout={handleLayout}
+                style={[styles.rail, { bottom: insets.bottom + obsidian.railLift }]}
+                accessibilityRole="tablist"
+            >
+                {slotWidth > 0 && (
+                    <Animated.View
+                        pointerEvents="none"
+                        style={[
+                            styles.activePill,
+                            {
+                                width: slotWidth,
+                                backgroundColor: colors.selection,
+                                borderColor: colors.rim,
+                            },
+                            indicatorStyle,
+                        ]}
+                    />
+                )}
+                {tabOrder.map(name => {
+                    const route = state.routes.find(r => r.name === name);
+                    if (!route) return null;
+                    const item = items[name];
+                    const selected = activeRoute?.key === route.key;
+                    const color = selected ? colors.primary : colors.secondary;
+                    return (
+                        <PlatformPressable
+                            key={route.key}
+                            href={buildHref(route.name, route.params)}
+                            role="tab"
+                            accessibilityLabel={item.title}
+                            aria-selected={selected}
+                            accessibilityState={{ selected }}
+                            onPress={() => {
+                                const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+                                if (!selected && !event.defaultPrevented) {
+                                    if (Platform.OS === 'ios') void Haptics.selectionAsync().catch(() => {});
+                                    navigation.navigate(route.name, route.params);
+                                }
+                            }}
+                            onLongPress={() => navigation.emit({ type: 'tabLongPress', target: route.key })}
+                            style={styles.tab}
+                        >
+                            <TabIcon
+                                name={selected ? item.activeIcon : item.icon}
+                                color={color}
+                                selected={selected}
+                                reducedMotion={reducedMotion}
+                            />
+                            <Text style={[styles.label, { color, fontWeight: selected ? '600' : '500' }]}>
+                                {item.title}
+                            </Text>
+                        </PlatformPressable>
+                    );
+                })}
+            </GlassSurface>
+        </>
+    );
+}
 
 export default function TabLayout() {
     const { theme, reducedMotion } = useTheme();
-    const { openDrawer } = useDrawer();
-    const insets = useSafeAreaInsets();
-
+    const { colors } = theme;
     return (
-        <Tabs screenOptions={{
-            sceneStyle: { backgroundColor: theme.colors.background },
-            tabBarActiveTintColor: theme.colors.tabBarActive,
-            tabBarInactiveTintColor: theme.colors.tabBarInactive,
-            headerStyle: { backgroundColor: theme.colors.headerBackground },
-            headerShadowVisible: false,
-            headerTintColor: theme.colors.text,
-            tabBarStyle: {
-                backgroundColor: theme.colors.tabBar,
-                borderTopColor: theme.colors.border,
-                height: 57 + insets.bottom,
-                paddingTop: 4,
-                paddingBottom: Math.max(insets.bottom, 6),
-            },
-            tabBarBackground: () => <GlassSurface style={styles.tabMaterial} />,
-            tabBarLabelStyle: styles.label,
-            tabBarIconStyle: styles.tabIcon,
-            animation: reducedMotion ? 'none' : 'fade',
-            headerLeft: () => (
-                <Pressable onPress={openDrawer} style={styles.menu} accessibilityRole="button" accessibilityLabel="Open navigation">
-                    <Ionicons name="menu-outline" size={27} color={theme.colors.headerText} />
-                </Pressable>
-            ),
-        }}>
-            <Tabs.Screen name="discover" options={{
-                title: 'Discover',
-                headerTitle: () => <Text style={[styles.brand, { color: theme.colors.text }]}>Cine<Text style={{ color: theme.colors.primary }}>Shelf</Text></Text>,
-                tabBarIcon: ({ focused, color, size }) => <Ionicons name={focused ? 'compass' : 'compass-outline'} color={color} size={size} />,
-            }} />
-            <Tabs.Screen name="search" options={{
-                title: 'Search',
-                tabBarIcon: ({ focused, color, size }) => <Ionicons name={focused ? 'search' : 'search-outline'} color={color} size={size} />,
-            }} />
-            <Tabs.Screen name="watchlist" options={{
-                title: 'Watchlist',
-                tabBarIcon: ({ focused, color, size }) => <Ionicons name={focused ? 'bookmark' : 'bookmark-outline'} color={color} size={size} />,
-            }} />
+        <Tabs
+            initialRouteName="discover"
+            tabBar={props => <ObsidianRail {...props} />}
+            screenOptions={{
+                headerShown: false,
+                sceneStyle: { backgroundColor: colors.background },
+                animation: reducedMotion ? 'none' : 'fade',
+            }}
+        >
+            <Tabs.Screen name="discover" options={{ title: 'Discover' }} />
+            <Tabs.Screen name="search" options={{ title: 'Search' }} />
+            <Tabs.Screen name="watchlist" options={{ title: 'Watchlist' }} />
+            <Tabs.Screen name="you" options={{ title: 'You' }} />
         </Tabs>
     );
 }
 
 const styles = StyleSheet.create({
-    menu: { width: 54, height: 44, justifyContent: 'center', alignItems: 'center' },
-    brand: { fontSize: 21, fontWeight: '800', letterSpacing: -0.55 },
-    label: { fontSize: 12, height: 16, lineHeight: 16, fontWeight: '600' },
-    tabIcon: { height: 27 },
-    tabMaterial: { ...StyleSheet.absoluteFillObject, borderRadius: 0, borderWidth: 0 },
+    rail: {
+        position: 'absolute',
+        left: 16,
+        right: 16,
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: obsidian.railHeight,
+        borderRadius: obsidian.railRadius,
+        padding: 4,
+        zIndex: 20,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.42,
+        shadowRadius: 20,
+        elevation: 8,
+    },
+    activePill: {
+        position: 'absolute',
+        left: 4,
+        top: 4,
+        bottom: 4,
+        borderRadius: 12,
+        borderWidth: StyleSheet.hairlineWidth,
+    },
+    tab: {
+        flex: 1,
+        minHeight: 44,
+        height: '100%',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 2,
+        zIndex: 1,
+    },
+    label: {
+        fontSize: 11,
+        lineHeight: 14,
+        letterSpacing: -0.1,
+    },
 });

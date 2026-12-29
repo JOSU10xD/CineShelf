@@ -6,12 +6,44 @@ import { checkModeration } from '../src/services/moderationService';
 import { generateRecommendations, verifiedTitleMatches } from '../src/services/recommendations';
 import { OpenRouterAdapter } from '../src/services/taste/openRouterAdapter';
 import { ParsedConstraints, tasteSchema } from '../src/services/taste/types';
-import { tmdbService } from '../src/services/tmdbService';
+import { MetadataError, tmdbService } from '../src/services/tmdbService';
 
 const manual: ParsedConstraints = { input: 'manual', languages: [], confidence: 1, explain: '' };
 const candidate = { id: 7, title: 'The Signal', release_date: '2014-01-01', original_language: 'en' };
 
 const cases: [string, () => void | Promise<void>][] = [
+    ['serves movie and TV proxy responses and keeps missing titles distinct from upstream errors', async () => {
+        const { app } = await import('../src/index');
+        const original = tmdbService.appMetadata;
+        tmdbService.appMetadata = route => {
+            if (route === 'movie/7') return Promise.resolve({ id: 7, title: 'Film' });
+            if (route === 'tv/7') return Promise.resolve({ id: 7, name: 'Series' });
+            if (route === 'tv/8') return Promise.reject(new MetadataError(404, 'TITLE_NOT_FOUND'));
+            if (route === 'movie/8') return Promise.resolve('<html>Unexpected</html>');
+            if (route === 'movie/9') return Promise.reject(new MetadataError(429, 'METADATA_RATE_LIMIT', 10));
+            return undefined;
+        };
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>(resolve => server.once('listening', resolve));
+            const address = server.address();
+            assert(address && typeof address !== 'string');
+            const get = (route: string) => fetch(`http://127.0.0.1:${address.port}/api/v1/metadata/${route}`);
+            assert.equal((await (await get('movie/7')).json() as { title: string }).title, 'Film');
+            assert.equal((await (await get('tv/7')).json() as { name: string }).name, 'Series');
+            const missing = await get('tv/8');
+            assert.equal(missing.status, 404);
+            assert.deepEqual(await missing.json(), { code: 'TITLE_NOT_FOUND' });
+            assert.equal((await get('movie/8')).status, 502);
+            assert.equal((await get('tv/0')).status, 400);
+            const limited = await get('movie/9');
+            assert.equal(limited.status, 429);
+            assert.equal(limited.headers.get('retry-after'), '10');
+        } finally {
+            tmdbService.appMetadata = original;
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+    }],
     ['validates structured outputs and rejects bad years and language codes', () => {
         assert(tasteSchema.safeParse(manual).success);
         assert(!tasteSchema.safeParse({ ...manual, languages: ['Malayalam'] }).success);

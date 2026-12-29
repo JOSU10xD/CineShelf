@@ -29,7 +29,8 @@ async function request<T>(path: string, params: object = {}, signal?: AbortSigna
     const key = JSON.stringify([path, params]);
     const cached = cache.get<T>(key);
     if (cached) return cached;
-    if (!process.env.TMDB_API_KEY || Date.now() < retryAfter) throw new Error('TMDb unavailable');
+    if (!process.env.TMDB_API_KEY) throw new Error('TMDb unavailable');
+    if (Date.now() < retryAfter) throw new MetadataError(429, 'METADATA_RATE_LIMIT', Math.ceil((retryAfter - Date.now()) / 1000));
     try {
         const response = await client.get<T>(path, {
             params: { api_key: process.env.TMDB_API_KEY, language: 'en-US', ...params },
@@ -44,8 +45,23 @@ async function request<T>(path: string, params: object = {}, signal?: AbortSigna
             const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
             retryAfter = Date.now() + (Number.isFinite(delay) ? Math.max(1000, delay) : 10_000);
         }
-        throw new Error('TMDb request failed');
+        throw metadataError(error, /^\/(movie|tv)\/[1-9]\d{0,11}$/.test(path));
     }
+}
+
+export class MetadataError extends Error {
+    constructor(public status: number, public code: string, public retrySeconds?: number) { super(code); }
+}
+
+export function metadataError(error: unknown, title: boolean): MetadataError {
+    if (error instanceof MetadataError) return error;
+    if (!axios.isAxiosError(error)) return new MetadataError(503, 'METADATA_UNAVAILABLE');
+    const status = error.response?.status;
+    if (title && status === 404 && error.response?.data?.status_code === 34) return new MetadataError(404, 'TITLE_NOT_FOUND');
+    if (status === 401 || status === 403) return new MetadataError(502, 'METADATA_AUTHORIZATION');
+    if (status === 429) return new MetadataError(429, 'METADATA_RATE_LIMIT', Math.max(1, Math.ceil((retryAfter - Date.now()) / 1000)));
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return new MetadataError(504, 'METADATA_TIMEOUT');
+    return new MetadataError(502, status ? 'METADATA_UPSTREAM' : 'METADATA_NETWORK');
 }
 
 export const tmdbService = {
@@ -69,7 +85,9 @@ export const tmdbService = {
         if (path === 'trending/all/week') return request('/trending/all/week');
         if (path === 'discover/movie') return request('/discover/movie', { sort_by: 'popularity.desc', include_adult: false });
         if (path === 'genre/movie/list') return request('/genre/movie/list');
-        if (/^(movie|tv)\/\d{1,12}$/.test(path)) return request('/' + path, { append_to_response: 'credits,images' });
+        if (/^(movie|tv)\/[1-9]\d{0,11}$/.test(path)) return request('/' + path, {
+            append_to_response: 'credits,images', include_image_language: 'en,null',
+        });
         return undefined;
     },
     healthCheck: async () => {

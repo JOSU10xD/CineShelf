@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import React, { useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
@@ -14,14 +13,15 @@ import {
     Text,
     TextInput,
     TouchableOpacity,
-    View
+    View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { obsidian } from '../components/ObsidianUI';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useUserProfile } from '../hooks/useUserProfile';
 
-// Avatar assets mapping (same as Drawer)
-const AVATARS: Record<string, any> = {
+const AVATARS: Record<string, { uri: string }> = {
     '1': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-sunglasses_23-2149436188.jpg' },
     '2': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-pink-hair_23-2149436186.jpg' },
     '3': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-glasses_23-2149436190.jpg' },
@@ -31,9 +31,9 @@ const AVATARS: Record<string, any> = {
 export default function ProfileEditScreen() {
     const router = useRouter();
     const { theme } = useTheme();
+    const { colors } = theme;
     const { user } = useAuth();
     const { profile, saveUserProfile } = useUserProfile(user?.uid);
-
     const insets = useSafeAreaInsets();
     const pending = useRef(false);
     const edited = useRef(false);
@@ -47,13 +47,13 @@ export default function ProfileEditScreen() {
             setSelectedAvatar(String(profile.avatarId));
         }
     }, [profile]);
+
     const handleSave = async () => {
         if (!user || pending.current) return;
         if (!username.trim()) {
             Alert.alert('Error', 'Username cannot be empty');
             return;
         }
-
         pending.current = true;
         setSaving(true);
         try {
@@ -69,45 +69,39 @@ export default function ProfileEditScreen() {
 
     return (
         <KeyboardAvoidingView
-            style={[styles.container, { backgroundColor: theme.colors.background }]}
+            style={[styles.container, { backgroundColor: colors.background }]}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-            <View style={[styles.header, { borderBottomColor: theme.colors.border, paddingTop: insets.top + 12 }]}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-                    <Ionicons name="arrow-back" size={24} color={theme.colors.text} />
+            <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + 8 }]}>
+                <TouchableOpacity onPress={() => router.back()} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Back">
+                    <Ionicons name="chevron-back" size={22} color={colors.text} />
                 </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.colors.text }]}>Edit Profile</Text>
-                <TouchableOpacity
-                    onPress={handleSave}
-                    disabled={saving}
-                    style={[styles.saveButton, { opacity: saving ? 0.7 : 1 }]}
-                >
-                    {saving ? (
-                        <ActivityIndicator size="small" color={theme.colors.primary} />
-                    ) : (
-                        <Text style={[styles.saveText, { color: theme.colors.primary }]}>Save</Text>
-                    )}
+                <Text style={[styles.headerTitle, { color: colors.text }]}>Edit Profile</Text>
+                <TouchableOpacity onPress={handleSave} disabled={saving} style={[styles.saveButton, { opacity: saving ? 0.6 : 1 }]}>
+                    {saving ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={[styles.saveText, { color: colors.primary }]}>Save</Text>}
                 </TouchableOpacity>
             </View>
 
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 16 }]}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 20 }]}>
                 <View style={styles.section}>
-                    <Text style={[styles.label, { color: theme.colors.secondary }]}>Choose Avatar</Text>
+                    <Text style={[styles.label, { color: colors.secondary }]}>Avatar</Text>
                     <View style={styles.avatarGrid}>
-                        {Object.keys(AVATARS).map((id) => (
+                        {Object.keys(AVATARS).map(id => (
                             <Pressable
                                 key={id}
                                 onPress={() => { edited.current = true; setSelectedAvatar(id); }}
-                                accessibilityRole="radio" accessibilityState={{ checked: selectedAvatar === id }} accessibilityLabel={`Avatar ${id}`}
+                                accessibilityRole="radio"
+                                accessibilityState={{ checked: selectedAvatar === id }}
+                                accessibilityLabel={`Avatar ${id}`}
                                 style={[
                                     styles.avatarOption,
-                                    selectedAvatar === id && { borderColor: theme.colors.primary, borderWidth: 3 }
+                                    { borderColor: selectedAvatar === id ? colors.primary : colors.border, borderWidth: selectedAvatar === id ? 2 : StyleSheet.hairlineWidth },
                                 ]}
                             >
                                 <Image source={AVATARS[id]} style={styles.avatarImage} />
                                 {selectedAvatar === id && (
-                                    <View style={[styles.checkmark, { backgroundColor: theme.colors.primary }]}>
-                                        <Ionicons name="checkmark" size={12} color="#fff" />
+                                    <View style={[styles.checkmark, { backgroundColor: colors.primary }]}>
+                                        <Ionicons name="checkmark" size={12} color={colors.onPrimary} />
                                     </View>
                                 )}
                             </Pressable>
@@ -116,20 +110,16 @@ export default function ProfileEditScreen() {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={[styles.label, { color: theme.colors.secondary }]}>Username</Text>
+                    <Text style={[styles.label, { color: colors.secondary }]}>Display Name</Text>
                     <TextInput
                         style={[
                             styles.input,
-                            {
-                                backgroundColor: theme.colors.card,
-                                color: theme.colors.text,
-                                borderColor: theme.colors.border
-                            }
+                            { backgroundColor: colors.card, color: colors.text, borderColor: colors.border },
                         ]}
                         value={username}
                         onChangeText={value => { edited.current = true; setUsername(value); }}
                         placeholder="Enter username"
-                        placeholderTextColor={theme.colors.secondary}
+                        placeholderTextColor={colors.secondary}
                         maxLength={20}
                     />
                 </View>
@@ -139,81 +129,52 @@ export default function ProfileEditScreen() {
 }
 
 const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-    },
+    container: { flex: 1 },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: 16,
-        borderBottomWidth: 1,
+        paddingHorizontal: 12,
+        paddingBottom: 10,
+        borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    backButton: {
-        padding: 8,
-    },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: 'bold',
-    },
-    saveButton: {
-        padding: 8,
-        minWidth: 60,
-        alignItems: 'center',
-    },
-    saveText: {
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    content: {
-        padding: 24,
-    },
-    section: {
-        marginBottom: 32,
-    },
+    backButton: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+    headerTitle: { fontSize: 16, fontWeight: '600' },
+    saveButton: { minWidth: 52, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+    saveText: { fontSize: 15, fontWeight: '600' },
+    content: { padding: obsidian.gutter },
+    section: { marginBottom: 28 },
     label: {
-        fontSize: 14,
+        fontSize: 11,
         fontWeight: '600',
-        marginBottom: 16,
+        marginBottom: 12,
         textTransform: 'uppercase',
-        letterSpacing: 1,
+        letterSpacing: 1.1,
     },
-    avatarGrid: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 16,
-        justifyContent: 'center',
-    },
+    avatarGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
     avatarOption: {
-        width: 80,
-        height: 80,
-        borderRadius: 40,
+        width: 72,
+        height: 72,
+        borderRadius: obsidian.radiusLg,
         overflow: 'hidden',
-        borderWidth: 1,
-        borderColor: 'transparent',
         position: 'relative',
     },
-    avatarImage: {
-        width: '100%',
-        height: '100%',
-    },
+    avatarImage: { width: '100%', height: '100%' },
     checkmark: {
         position: 'absolute',
-        bottom: 0,
-        right: 0,
-        width: 24,
-        height: 24,
-        borderRadius: 12,
+        bottom: 4,
+        right: 4,
+        width: 20,
+        height: 20,
+        borderRadius: 6,
         justifyContent: 'center',
         alignItems: 'center',
-        borderWidth: 2,
-        borderColor: '#fff',
     },
     input: {
-        height: 50,
-        borderRadius: 12,
-        paddingHorizontal: 16,
-        fontSize: 16,
-        borderWidth: 1,
+        height: 48,
+        borderRadius: obsidian.radiusMd,
+        paddingHorizontal: 14,
+        fontSize: 15.5,
+        borderWidth: StyleSheet.hairlineWidth,
     },
 });

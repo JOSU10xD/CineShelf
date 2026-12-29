@@ -280,7 +280,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                         ))}
                     </View>
 
-                    <TouchableOpacity
+                    <TouchableOpacity accessibilityRole="button"
                         style={[
                             styles.saveButton,
                             { backgroundColor: theme.colors.primary },
@@ -289,7 +289,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                         onPress={handleSaveProfile}
                         disabled={saving}
                     >
-                        <Text style={styles.saveButtonText}>
+                        <Text style={[styles.saveButtonText, { color: theme.colors.onPrimary }]}>
                             {saving ? 'Saving...' : 'Next: Taste Preferences'}
                         </Text>
                     </TouchableOpacity>
@@ -306,18 +306,18 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                     {"Help us recommend movies you'll love"}
                 </Text>
 
-                <View style={styles.toggleContainer}>
+                <View style={[styles.toggleContainer, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
                     <TouchableOpacity
                         style={[styles.toggleButton, tasteMode === 'manual' && { backgroundColor: theme.colors.primary }]}
                         onPress={() => setTasteMode('manual')}
                     >
-                        <Text style={[styles.toggleText, tasteMode === 'manual' && { color: '#fff' }]}>Manual</Text>
+                        <Text style={[styles.toggleText, { color: tasteMode === 'manual' ? theme.colors.onPrimary : theme.colors.secondary }]}>Manual</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                         style={[styles.toggleButton, tasteMode === 'ai' && { backgroundColor: theme.colors.primary }]}
                         onPress={() => setTasteMode('ai')}
                     >
-                        <Text style={[styles.toggleText, tasteMode === 'ai' && { color: '#fff' }]}>AI Magic</Text>
+                        <Text style={[styles.toggleText, { color: tasteMode === 'ai' ? theme.colors.onPrimary : theme.colors.secondary }]}>AI Magic</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -335,7 +335,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                                     ]}
                                     onPress={() => toggleGenre(g.id)}
                                 >
-                                    <Text style={[styles.chipText, { color: selectedGenres.includes(g.id) ? '#fff' : theme.colors.text }]}>
+                                    <Text style={[styles.chipText, { color: selectedGenres.includes(g.id) ? theme.colors.onPrimary : theme.colors.text }]}>
                                         {g.name}
                                     </Text>
                                 </TouchableOpacity>
@@ -354,7 +354,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                                     ]}
                                     onPress={() => toggleMood(m)}
                                 >
-                                    <Text style={[styles.chipText, { color: selectedMoods.includes(m) ? '#fff' : theme.colors.text }]}>
+                                    <Text style={[styles.chipText, { color: selectedMoods.includes(m) ? theme.colors.onPrimary : theme.colors.text }]}>
                                         {m}
                                     </Text>
                                 </TouchableOpacity>
@@ -423,7 +423,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                             maxLength={1600}
                         />
                         {moderation !== undefined && (
-                            <View style={[styles.inputContainer, { backgroundColor: theme.colors.card, padding: 12, borderRadius: 12 }]}>
+                            <View style={[styles.inputContainer, { backgroundColor: theme.colors.card, padding: 12, borderRadius: 8 }]}>
                                 <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.text }}>
                                     Review your request before continuing.
                                 </Text>
@@ -442,7 +442,7 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                 )}
 
                 {!!tasteError && <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.error }}>{tasteError}</Text>}
-                <TouchableOpacity
+                <TouchableOpacity accessibilityRole="button"
                     style={[
                         styles.saveButton,
                         { backgroundColor: theme.colors.primary },
@@ -451,12 +451,12 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
                     onPress={handleFinish}
                     disabled={generating}
                 >
-                    <Text style={styles.saveButtonText}>
+                    <Text style={[styles.saveButtonText, { color: theme.colors.onPrimary }]}>
                         {generating ? 'Finding Movies...' : 'Show Recommendations'}
                     </Text>
                 </TouchableOpacity>
  
-                <TouchableOpacity onPress={handleSkip} style={{ marginTop: 16, alignItems: 'center' }}>
+                <TouchableOpacity accessibilityRole="button" onPress={handleSkip} style={{ marginTop: 8, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
                     <Text style={{ color: theme.colors.secondary }}>Skip for now</Text>
                 </TouchableOpacity>
             </ScrollView>
@@ -506,14 +506,14 @@ const styles = StyleSheet.create({
     },
     input: {
         height: 50,
-        borderRadius: 12,
+        borderRadius: 8,
         paddingHorizontal: 16,
         fontSize: 16,
         borderWidth: 1,
     },
     textArea: {
         height: 100,
-        borderRadius: 12,
+        borderRadius: 8,
         padding: 16,
         fontSize: 16,
         borderWidth: 1,
@@ -540,7 +540,7 @@ const styles = StyleSheet.create({
     saveButton: {
         marginTop: 40,
         height: 56,
-        borderRadius: 16,
+        borderRadius: 8,
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -551,8 +551,8 @@ const styles = StyleSheet.create({
     },
     toggleContainer: {
         flexDirection: 'row',
-        backgroundColor: '#e0e0e0', // Fallback
-        borderRadius: 12,
+        borderRadius: 8,
+        borderWidth: StyleSheet.hairlineWidth,
         padding: 4,
         marginBottom: 20,
     },
@@ -560,11 +560,10 @@ const styles = StyleSheet.create({
         flex: 1,
         paddingVertical: 10,
         alignItems: 'center',
-        borderRadius: 10,
+        borderRadius: 6,
     },
     toggleText: {
         fontWeight: '600',
-        color: '#666',
     },
     chipContainer: {
         flexDirection: 'row',
@@ -574,7 +573,7 @@ const styles = StyleSheet.create({
     chip: {
         paddingHorizontal: 16,
         paddingVertical: 8,
-        borderRadius: 20,
+        borderRadius: 8,
         borderWidth: 1,
     },
     chipText: {
@@ -594,7 +593,7 @@ const styles = StyleSheet.create({
     previewBox: {
         marginTop: 16,
         padding: 16,
-        borderRadius: 12,
+        borderRadius: 8,
         borderWidth: 1,
     },
     previewTitle: {
@@ -609,7 +608,7 @@ const styles = StyleSheet.create({
     },
     modalContent: {
         width: '85%',
-        borderRadius: 24,
+        borderRadius: 8,
         padding: 32,
         alignItems: 'center',
         borderWidth: 1,
@@ -672,7 +671,7 @@ const styles = StyleSheet.create({
         minHeight: 40,
     },
     historyContainer: {
-        borderRadius: 12,
+        borderRadius: 8,
         borderWidth: 1,
         padding: 12,
         marginBottom: 16,

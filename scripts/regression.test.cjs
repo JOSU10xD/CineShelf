@@ -75,6 +75,54 @@ test('serialized transactions, failed writes and reload preserve the durable out
 });
 
 const mocked = (modulePath, exports) => { require.cache[require.resolve(modulePath)] = { exports }; };
+test('metadata distinguishes upstream title 404s and retains a bounded, typed offline cache', async () => {
+    const axios = require('axios');
+    const create = axios.create;
+    let response;
+    const device = require.resolve('react-native');
+    const previousDevice = require.cache[device];
+    mocked('react-native', { Platform: { OS: 'web' } });
+    axios.create = options => create({ ...options, adapter: config => response(config) });
+    let tmdbService;
+    try { ({ tmdbService } = require('../services/tmdb')); }
+    finally {
+        axios.create = create;
+        if (previousDevice) require.cache[device] = previousDevice;
+        else delete require.cache[device];
+    }
+
+    const get = (id, type) => tmdbService.getMovieDetails(id, type);
+    response = config => {
+        const [, type, id] = config.url.split('/');
+        return Promise.resolve({ data: { id: Number(id), [type === 'tv' ? 'name' : 'title']: type }, status: 200 });
+    };
+    assert.equal((await get('7', 'movie')).title.title, 'movie');
+    assert.equal((await get('7', 'tv')).title.name, 'tv');
+    assert.equal((await tmdbService.readMovieDetails('7', 'movie')).title.media_type, 'movie');
+    assert.equal((await tmdbService.readMovieDetails('7', 'tv')).title.media_type, 'tv');
+    assert.deepEqual(await get('0', 'movie'), { error: 'invalid' });
+    assert.deepEqual(await get('7', 'person'), { error: 'invalid' });
+    for (let id = 8; id <= 39; id++) await get(String(id), 'movie');
+    assert.equal(await tmdbService.readMovieDetails('7', 'movie'), undefined);
+
+    for (const [error, details, expected] of [
+        ['ERR_BAD_REQUEST', { status: 404, data: '<html>Not found</html>' }, 'proxy'],
+        ['ERR_BAD_REQUEST', { status: 404, data: { code: 'TITLE_NOT_FOUND' } }, 'not-found'],
+        ['ERR_BAD_REQUEST', { status: 401 }, 'authorization'],
+        ['ERR_BAD_REQUEST', { status: 429 }, 'rate-limit'],
+        ['ECONNABORTED', undefined, 'timeout'],
+        ['ERR_NETWORK', undefined, 'network'],
+        ['ERR_CANCELED', undefined, 'cancelled'],
+    ]) {
+        response = () => Promise.reject(error === 'ERR_CANCELED' ? new axios.CanceledError() : new axios.AxiosError(error, error, undefined, undefined, details));
+        assert.deepEqual(await get('39', 'movie'), { error: expected });
+    }
+    response = () => Promise.resolve({ status: 200, data: '<html>Unexpected</html>' });
+    assert.deepEqual(await get('38', 'movie'), { error: 'malformed' });
+    assert.equal((await tmdbService.readMovieDetails('38', 'movie')).title.id, 38);
+    assert.equal(await tmdbService.readMovieDetails('39', 'movie'), undefined);
+});
+
 const recommendationRequests = [];
 mocked('../services/recommendationApi', {
     recommendationApi: {

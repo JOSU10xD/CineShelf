@@ -17,7 +17,7 @@ export const ImageWithFallback = memo(function ImageWithFallback({ source, style
     useEffect(() => setFailedUri(undefined), [uri]);
     const showImage = !!uri && failedUri !== uri;
     return (
-        <View style={[styles.frame, { backgroundColor: theme.colors.card }, style as StyleProp<ViewStyle>]}>
+        <View style={[styles.frame, { backgroundColor: theme.colors.elevated }, style as StyleProp<ViewStyle>]}>
             {showImage ? (
                 <Image
                     source={uri}
