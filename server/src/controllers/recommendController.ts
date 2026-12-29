@@ -16,6 +16,7 @@ const requestSchema = z.object({
     mode: z.enum(['manual', 'ai']),
     forceRefresh: z.boolean().optional(),
     randomize: z.boolean().optional(),
+    cursor: z.number().int().min(1).max(5).optional(),
     preferences: preferencesSchema.optional(),
 });
 type Payload = Awaited<ReturnType<typeof generateRecommendations>> & {
@@ -39,7 +40,8 @@ export async function recommend(req: Request, res: Response) {
         return;
     }
 
-    const { mode, forceRefresh, randomize } = parsed.data;
+    const { mode, forceRefresh, randomize, cursor } = parsed.data;
+    const page = cursor ?? 1;
     try {
         let preferences = parsed.data.preferences;
         if (uid && (mode === 'ai' ? !preferences?.lastParsedConstraints : !preferences?.manualGenres)) {
@@ -64,7 +66,7 @@ export async function recommend(req: Request, res: Response) {
             res.status(400).json({ error: 'Revise your taste prompt before continuing' });
             return;
         }
-        const fingerprint = JSON.stringify([uid, mode, constraints]);
+        const fingerprint = JSON.stringify([uid, mode, constraints, page]);
         const refresh = !!(forceRefresh || randomize);
         const cached = refresh ? undefined : recent.get<Payload>(fingerprint);
         if (cached) {
@@ -79,7 +81,7 @@ export async function recommend(req: Request, res: Response) {
                 return;
             }
             const createdAt = new Date().toISOString();
-            generation = generateRecommendations(constraints, refresh).then(result => {
+            generation = generateRecommendations(constraints, refresh, undefined, page).then(result => {
                 const payload = { ...result, createdAt, mode, constraints };
                 if (recent.keys().length >= 120) recent.del(recent.keys()[0]);
                 recent.set(fingerprint, payload);
@@ -88,7 +90,7 @@ export async function recommend(req: Request, res: Response) {
             inflight.set(fingerprint, generation);
             const cleanup = () => inflight.delete(fingerprint);
             void generation.then(cleanup, cleanup);
-            if (uid) {
+            if (uid && page === 1) {
                 const ref = db.collection('users').doc(uid).collection('recommendations').doc('latest');
                 void generation.then(payload => {
                     if (!payload.items.length) return;

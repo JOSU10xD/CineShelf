@@ -134,6 +134,53 @@ const cases: [string, () => void | Promise<void>][] = [
         assert((await checkModeration('hate propaganda')).flagged);
         assert.equal((await checkModeration('a thriller about a killer')).flagged, false);
     }],
+    ['recommendation pagination supports page cursors and exposes hasMore/nextCursor', async () => {
+        const originalDiscover = tmdbService.discover;
+        tmdbService.discover = (async (_type, options) => {
+            const pageNum = (options as { page?: number }).page ?? 1;
+            return {
+                page: pageNum,
+                total_pages: 5,
+                results: Array.from({ length: 20 }, (_, i) => ({
+                    id: (pageNum - 1) * 100 + i + 1,
+                    title: `Title ${pageNum}-${i + 1}`,
+                    poster_path: '/p.jpg',
+                    original_language: 'en',
+                    vote_average: 7.5,
+                    vote_count: 100,
+                    genre_ids: [18],
+                })),
+            };
+        }) as typeof tmdbService.discover;
+        try {
+            const p1 = await generateRecommendations({
+                input: 'manual',
+                languages: [],
+                genres: [{ id: 18, name: 'Drama', confidence: 1 }],
+                mediaType: 'movie',
+                moods: [],
+                confidence: 1,
+                explain: '',
+            }, false, undefined, 1);
+            assert.equal(p1.items.length, 20);
+            assert.equal(p1.hasMore, true);
+            assert.equal(p1.nextCursor, 2);
+            const p2 = await generateRecommendations({
+                input: 'manual',
+                languages: [],
+                genres: [{ id: 18, name: 'Drama', confidence: 1 }],
+                mediaType: 'movie',
+                moods: [],
+                confidence: 1,
+                explain: '',
+            }, false, undefined, 2);
+            assert.equal(p2.items.length, 20);
+            assert.equal(p2.nextCursor, 3);
+            assert.notEqual(p1.items[0].id, p2.items[0].id);
+        } finally {
+            tmdbService.discover = originalDiscover;
+        }
+    }],
 ];
 
 async function run() {

@@ -77,7 +77,7 @@ async function batches<T, R>(values: T[], work: (value: T) => Promise<R>) {
 }
 
 export async function generateRecommendations(
-    constraints: ParsedConstraints, refresh: boolean, signal = AbortSignal.timeout(24_000),
+    constraints: ParsedConstraints, refresh: boolean, signal = AbortSignal.timeout(24_000), page = 1,
 ) {
     const types: MediaType[] = constraints.mediaType === 'both' ? ['movie', 'tv'] : [constraints.mediaType ?? 'movie'];
     let notice = constraints.fallback ? 'These picks use available language, date and genre clues.' : undefined;
@@ -156,12 +156,12 @@ export async function generateRecommendations(
                     [`${field}.lte`]: `${constraints.yearRange.to}-12-31`,
                 } : {}),
             };
-            const first = await tmdbService.discover(type, options, signal);
+            const first = await tmdbService.discover(type, page > 1 ? { ...options, page } : options, signal);
             let items = first.results;
-            if (refresh && first.total_pages > 1 && inputs.length <= 4) {
-                const page = 2 + Math.floor(Math.random() * (Math.min(first.total_pages, 5) - 1));
+            if (page === 1 && refresh && first.total_pages > 1 && inputs.length <= 4) {
+                const extraPage = 2 + Math.floor(Math.random() * (Math.min(first.total_pages, 5) - 1));
                 try {
-                    const more = await tmdbService.discover(type, { ...options, page }, signal);
+                    const more = await tmdbService.discover(type, { ...options, page: extraPage }, signal);
                     items = [...items, ...more.results];
                 } catch { /* Keep the valid first page. */ }
             }
@@ -190,15 +190,30 @@ export async function generateRecommendations(
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group)!.push(item);
     }
-    const diverse = [...core];
-    while (groups.size && diverse.length < 20) {
-        for (const [group, items] of groups) {
-            if (diverse.length >= 20) break;
-            diverse.push(items.shift()!);
-            if (!items.length) groups.delete(group);
+    const pageSize = 20;
+    const sliceOffset = constraints.people?.length && page > 1 ? (page - 1) * pageSize : 0;
+    const diverse = [...(page === 1 ? core : [])];
+    if (sliceOffset > 0) {
+        for (const item of ordered.slice(sliceOffset, sliceOffset + pageSize)) {
+            diverse.push(item);
+        }
+    } else {
+        while (groups.size && diverse.length < pageSize) {
+            for (const [group, items] of groups) {
+                if (diverse.length >= pageSize) break;
+                diverse.push(items.shift()!);
+                if (!items.length) groups.delete(group);
+            }
         }
     }
-    return { items: diverse.map(format), notice };
+    const canPaginate = !constraints.exactMatchTitle && page < 5 && diverse.length >= 12 &&
+        (!constraints.people?.length || ordered.length > page * pageSize);
+    return {
+        items: diverse.map(format),
+        notice,
+        hasMore: canPaginate,
+        nextCursor: canPaginate ? page + 1 : null,
+    };
 }
 
 function format(item: Candidate) {
