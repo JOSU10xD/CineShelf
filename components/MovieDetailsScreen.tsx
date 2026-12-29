@@ -42,7 +42,8 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
     const { watchlist, addToWatchlist, removeFromWatchlist } = useApp();
     const clearance = useRailClearance();
     const insets = useSafeAreaInsets();
-    const [, tab] = useSegments();
+    const segments = useSegments() as string[];
+    const tab = segments[1];
 
     const [movie, setMovie] = useState<TMDBMovie>();
     const [loading, setLoading] = useState(true);
