@@ -12,6 +12,7 @@ export interface TmdbMedia {
     release_date?: string;
     first_air_date?: string;
     poster_path?: string | null;
+    backdrop_path?: string | null;
     media_type?: MediaType;
     adult?: boolean;
     genre_ids?: number[];

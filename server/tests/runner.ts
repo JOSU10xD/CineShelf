@@ -4,7 +4,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import { checkModeration } from '../src/services/moderationService';
 import { generateRecommendations, verifiedTitleMatches } from '../src/services/recommendations';
-import { OpenRouterAdapter } from '../src/services/taste/openRouterAdapter';
+import { isAccountWideRateLimit, OpenRouterAdapter, resolveFreeModelChain, sanitizeCandidatePayload } from '../src/services/taste/openRouterAdapter';
 import { ParsedConstraints, tasteSchema } from '../src/services/taste/types';
 import { MetadataError, tmdbService } from '../src/services/tmdbService';
 
@@ -145,6 +145,7 @@ const cases: [string, () => void | Promise<void>][] = [
                     id: (pageNum - 1) * 100 + i + 1,
                     title: `Title ${pageNum}-${i + 1}`,
                     poster_path: '/p.jpg',
+                    backdrop_path: '/b.jpg',
                     original_language: 'en',
                     vote_average: 7.5,
                     vote_count: 100,
@@ -165,6 +166,8 @@ const cases: [string, () => void | Promise<void>][] = [
             assert.equal(p1.items.length, 20);
             assert.equal(p1.hasMore, true);
             assert.equal(p1.nextCursor, 2);
+            assert.equal(p1.items[0].backdrop_path, '/b.jpg');
+            assert.equal(p1.items[0].matchKind, 'discovery');
             const p2 = await generateRecommendations({
                 input: 'manual',
                 languages: [],
@@ -181,7 +184,195 @@ const cases: [string, () => void | Promise<void>][] = [
             tmdbService.discover = originalDiscover;
         }
     }],
+    ['fallback recognizes sci fi, extracts plot keywords, and classifies plot_identification intent', async () => {
+        const original = process.env.OPENROUTER_API_KEY;
+        delete process.env.OPENROUTER_API_KEY;
+        try {
+            const request = new OpenRouterAdapter();
+            const result = await request.parseTaste(
+                'Sci fi movie in which the father goes to space with team and he daughter saves the universe with gravity formula that father gave her earlier by time',
+            );
+            assert.equal(result.intent, 'plot_identification');
+            assert(result.genres?.some(g => g.name === 'Science Fiction'));
+            assert((result.keywords ?? []).length >= 3);
+            assert(result.fallback);
+            assert.equal(result.diagnostics?.fallbackUsed, true);
+        } finally {
+            if (original !== undefined) process.env.OPENROUTER_API_KEY = original;
+        }
+    }],
+    ['prioritizes strongest_plot_match at #1 with matchKind and backdrop_path despite popularity', async () => {
+        const originalSearch = tmdbService.search;
+        const originalSimilar = tmdbService.similar;
+        tmdbService.search = (async (_type, query) => {
+            if (normalizeForTest(query) === 'interstellar') {
+                return {
+                    results: [{
+                        id: 157336,
+                        title: 'Interstellar',
+                        release_date: '2014-11-05',
+                        original_language: 'en',
+                        poster_path: '/interstellar.jpg',
+                        backdrop_path: '/interstellar-bg.jpg',
+                        overview: 'A father travels through a wormhole in space while his daughter solves the gravity equation.',
+                        vote_average: 8.4,
+                        vote_count: 34000,
+                    }],
+                };
+            }
+            return { results: [] };
+        }) as typeof tmdbService.search;
+        tmdbService.similar = (async () => ({
+            results: [{
+                id: 999999,
+                title: 'Higher Popularity Space Film',
+                release_date: '2020-01-01',
+                original_language: 'en',
+                poster_path: '/other.jpg',
+                backdrop_path: '/other-bg.jpg',
+                overview: 'Generic space adventure.',
+                vote_average: 9.5,
+                vote_count: 50000,
+            }],
+        })) as typeof tmdbService.similar;
+        try {
+            const result = await generateRecommendations({
+                input: 'Sci fi movie in which the father goes to space with team and he daughter saves the universe with gravity formula that father gave her earlier by time',
+                intent: 'plot_identification',
+                languages: [],
+                genres: [{ name: 'Science Fiction', confidence: 0.95 }],
+                keywords: ['father', 'space', 'daughter', 'gravity', 'time'],
+                confidence: 0.92,
+                explain: 'Plot match',
+                exactMatchTitle: { title: 'Interstellar', type: 'movie', year: 2014, basis: 'plot' },
+                mediaType: 'movie',
+            }, true);
+            assert.equal(result.items[0].id, 157336);
+            assert.equal(result.items[0].matchKind, 'strongest_plot_match');
+            assert.equal(result.items[0].backdrop_path, '/interstellar-bg.jpg');
+            assert.equal(result.items[1].matchKind, 'related');
+        } finally {
+            tmdbService.search = originalSearch;
+            tmdbService.similar = originalSimilar;
+        }
+    }],
+    ['evaluates 30-query deterministic intent and constraint pipeline', async () => {
+        const original = process.env.OPENROUTER_API_KEY;
+        delete process.env.OPENROUTER_API_KEY;
+        const evalQueries: { input: string; expectIntent?: string[]; expectLang?: string; expectMedia?: string; expectGenre?: string }[] = [
+            { input: 'Sci fi movie in which the father goes to space with team and he daughter saves the universe with gravity formula that father gave her earlier by time', expectIntent: ['plot_identification'], expectGenre: 'Science Fiction', expectMedia: 'movie' },
+            { input: 'movie where a man relives the same day in a small town with a groundhog', expectIntent: ['plot_identification'] },
+            { input: 'film about dreams inside dreams to plant an idea in a CEO mind', expectIntent: ['plot_identification'] },
+            { input: 'korean movie where a poor family infiltrates a rich household', expectIntent: ['plot_identification', 'filtered_discovery'], expectLang: 'ko', expectMedia: 'movie' },
+            { input: 'series about a chemistry teacher who starts cooking meth after cancer', expectIntent: ['plot_identification'], expectMedia: 'tv' },
+            { input: 'anime film where a girl enters a spirit world and parents turn into pigs', expectIntent: ['plot_identification'], expectGenre: 'Animation' },
+            { input: 'movie where a linguist communicates with alien heptapods using circular symbols', expectIntent: ['plot_identification'] },
+            { input: 'german series about time travel and missing children in a cave', expectIntent: ['plot_identification'], expectLang: 'de', expectMedia: 'tv' },
+            { input: 'sci fi film where humanity lives in a simulated reality and chooses red pill', expectIntent: ['plot_identification'], expectGenre: 'Science Fiction' },
+            { input: 'movie about a pianist and actress chasing dreams in Los Angeles', expectIntent: ['plot_identification'] },
+            { input: 'similar to Interstellar and Arrival', expectIntent: ['similar'] },
+            { input: 'movies like Inception', expectIntent: ['similar'] },
+            { input: 'shows like Breaking Bad', expectIntent: ['similar'], expectMedia: 'tv' },
+            { input: 'films directed by Christopher Nolan', expectIntent: ['person_or_title', 'discovery'] },
+            { input: 'thrillers starring Leonardo DiCaprio', expectIntent: ['person_or_title', 'filtered_discovery', 'discovery'], expectGenre: 'Thriller' },
+            { input: 'Malayalam and Tamil crime TV series from this year', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'ml', expectMedia: 'tv' },
+            { input: '90s Hindi action movies', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'hi', expectGenre: 'Action' },
+            { input: 'Japanese horror films from 2000 to 2015', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'ja', expectGenre: 'Horror' },
+            { input: 'uplifting family comedy movies', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Comedy' },
+            { input: 'dark mystery thriller excluding horror', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Thriller' },
+            { input: 'french romantic drama', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'fr', expectGenre: 'Drama' },
+            { input: 'spanish crime series', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'es', expectMedia: 'tv' },
+            { input: 'old western cowboy movies', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Western' },
+            { input: 'documentary about nature', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Documentary' },
+            { input: 'scifi space thriller', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Science Fiction' },
+            { input: 'animated fantasy adventure', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Animation' },
+            { input: 'war drama from 2010s', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'War' },
+            { input: 'feel good musical comedy', expectIntent: ['filtered_discovery', 'discovery'], expectGenre: 'Music' },
+            { input: 'telugu action thriller', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'te', expectGenre: 'Action' },
+            { input: 'kannada mystery drama', expectIntent: ['filtered_discovery', 'discovery'], expectLang: 'kn', expectGenre: 'Mystery' },
+        ];
+        try {
+            const adapter = new OpenRouterAdapter();
+            const failures: string[] = [];
+            for (const q of evalQueries) {
+                const res = await adapter.parseTaste(q.input);
+                if (q.expectIntent && !q.expectIntent.includes(res.intent ?? '')) failures.push(`${q.input}: intent=${res.intent}`);
+                else if (q.expectLang && !res.languages.includes(q.expectLang)) failures.push(`${q.input}: langs=${res.languages.join(',')}`);
+                else if (q.expectMedia && res.mediaType !== q.expectMedia) failures.push(`${q.input}: media=${res.mediaType}`);
+                else if (q.expectGenre && !res.genres?.some(g => g.name.toLowerCase() === q.expectGenre!.toLowerCase())) failures.push(`${q.input}: genres=${res.genres?.map(g => g.name).join(',')}`);
+            }
+            assert.equal(failures.length, 0, `Deterministic eval failures (${failures.length}/30):\n${failures.join('\n')}`);
+        } finally {
+            if (original !== undefined) process.env.OPENROUTER_API_KEY = original;
+        }
+    }],
+    ['enforces free-only configurable OpenRouter model chain and sanitizes invalid character roles', () => {
+        const prevModel = process.env.OPENROUTER_MODEL;
+        const prevFallbacks = process.env.OPENROUTER_FALLBACK_MODELS;
+        try {
+            delete process.env.OPENROUTER_MODEL;
+            delete process.env.OPENROUTER_FALLBACK_MODELS;
+            assert.deepEqual(resolveFreeModelChain(), [
+                'particle-ai/particle-1:free',
+                'nvidia/nemotron-3.5-lightning:free',
+                'google/gemma-4-26b-a4b-it:free',
+                'openrouter/free',
+            ]);
+            process.env.OPENROUTER_MODEL = 'openai/gpt-4o';
+            process.env.OPENROUTER_FALLBACK_MODELS = 'nvidia/nemotron-3.5-lightning:free,anthropic/claude-3.5-sonnet';
+            assert.deepEqual(resolveFreeModelChain(), ['nvidia/nemotron-3.5-lightning:free']);
+            const cleaned = sanitizeCandidatePayload({
+                people: [
+                    { name: 'Walter White', role: 'chemistry teacher' },
+                    { name: 'Christopher Nolan', role: 'director' },
+                ],
+            });
+            assert.deepEqual(cleaned.people, [{ name: 'Christopher Nolan', role: 'director' }]);
+        } finally {
+            if (prevModel === undefined) delete process.env.OPENROUTER_MODEL;
+            else process.env.OPENROUTER_MODEL = prevModel;
+            if (prevFallbacks === undefined) delete process.env.OPENROUTER_FALLBACK_MODELS;
+            else process.env.OPENROUTER_FALLBACK_MODELS = prevFallbacks;
+        }
+    }],
+    ['distinguishes account-wide quota exhaustion from provider-specific 429 rate limits', async () => {
+        assert.equal(isAccountWideRateLimit(429, {}, '{"error":{"message":"Provider returned error","metadata":{"raw":"model is temporarily rate-limited upstream"}}}'), false);
+        assert.equal(isAccountWideRateLimit(429, {}, '{"error":{"message":"Rate limit exceeded: free-models-per-day"}}'), true);
+        assert.equal(isAccountWideRateLimit(402, {}, '{}'), true);
+
+        const axios = require('axios');
+        const origPost = axios.post;
+        const prevKey = process.env.OPENROUTER_API_KEY;
+        process.env.OPENROUTER_API_KEY = 'test-key';
+        let calls = 0;
+        axios.post = async () => {
+            calls += 1;
+            const err = new Error('Rate limit');
+            (err as { isAxiosError?: boolean; response?: unknown }).isAxiosError = true;
+            (err as { response?: unknown }).response = {
+                status: 429,
+                headers: { 'retry-after': '120' },
+                data: { error: { message: 'Rate limit exceeded: free-models-per-day' } },
+            };
+            throw err;
+        };
+        try {
+            const adapter = new OpenRouterAdapter();
+            const res = await adapter.parseTaste('Sci fi movie in which the father goes to space');
+            assert.equal(calls, 1, 'Account-wide quota exhaustion must stop after 1 request without calling fallback models');
+            assert.equal(res.fallback, true);
+            assert.equal(res.diagnostics?.failureCategory, 'rate_limit');
+        } finally {
+            axios.post = origPost;
+            if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
+            else process.env.OPENROUTER_API_KEY = prevKey;
+        }
+    }],
 ];
+
+function normalizeForTest(value: string) {
+    return value.toLowerCase().trim();
+}
 
 async function run() {
     if (process.argv.includes('--live')) {

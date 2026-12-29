@@ -1,8 +1,8 @@
 import { TMDB_GENRES } from '../constants/genres';
-import { ParsedConstraints } from './taste/types';
+import { MatchKind, ParsedConstraints } from './taste/types';
 import { MediaType, TmdbMedia, tmdbService } from './tmdbService';
 
-type Candidate = TmdbMedia & { media_type: MediaType; reason?: string };
+type Candidate = TmdbMedia & { media_type: MediaType; reason?: string; matchKind?: MatchKind };
 const tvGenres: Record<string, number> = {
     action: 10759, adventure: 10759, animation: 16, comedy: 35, crime: 80, documentary: 99,
     drama: 18, family: 10751, kids: 10762, mystery: 9648, news: 10763, reality: 10764,
@@ -48,16 +48,35 @@ function genreIds(constraints: ParsedConstraints, type: MediaType, excluded = fa
     ]).filter(Boolean))];
 }
 
+function plotScore(item: Candidate, terms: string[]) {
+    if (!terms.length) return 0;
+    const overview = normalizeTitle(item.overview);
+    const name = normalizeTitle(title(item));
+    const words = [...new Set(terms.flatMap(term => term.split(' ')).filter(word => word.length >= 3))];
+    let total = 0;
+    for (const term of terms) {
+        if (overview.includes(term)) total += 4;
+        if (name.includes(term)) total += 3;
+    }
+    for (const word of words) {
+        if (overview.includes(word)) total += 1.5;
+        if (name.includes(word)) total += 1;
+    }
+    return total;
+}
+
 function ranked(items: Candidate[], constraints: ParsedConstraints, relaxed: boolean, shuffleOffset: number) {
     const terms = (constraints.keywords ?? []).map(normalizeTitle).filter(Boolean);
     const moods = (constraints.moods ?? []).flatMap(mood => moodGenres[normalizeTitle(mood)] ?? []);
+    const isPlotIntent = constraints.intent === 'plot_identification' || constraints.exactMatchTitle?.basis === 'plot';
     const score = (item: Candidate) => {
-        const metadata = normalizeTitle(item.overview);
         const map = item.media_type === 'tv' ? tvGenres : movieGenres;
-        return terms.filter(term => metadata.includes(term)).length * 3 +
+        const semantic = plotScore(item, terms);
+        const allowShuffle = shuffleOffset && (!isPlotIntent || semantic === 0);
+        return semantic +
             moods.filter(mood => item.genre_ids?.includes(map[mood])).length * 1.2 +
             (item.vote_average ?? 0) * Math.min(1, Math.log10((item.vote_count ?? 0) + 1) / 3) +
-            (shuffleOffset ? ((item.id * 31 + shuffleOffset) % 997) / 997 : 0);
+            (allowShuffle ? ((item.id * 31 + shuffleOffset) % 997) / 997 : 0);
     };
     return [...new Map(items.filter(item => eligible(item, constraints) &&
         !genreIds(constraints, item.media_type, true).some(id => item.genre_ids?.includes(id)) &&
@@ -80,13 +99,19 @@ export async function generateRecommendations(
     constraints: ParsedConstraints, refresh: boolean, signal = AbortSignal.timeout(24_000), page = 1,
 ) {
     const types: MediaType[] = constraints.mediaType === 'both' ? ['movie', 'tv'] : [constraints.mediaType ?? 'movie'];
-    let notice = constraints.fallback ? 'These picks use available language, date and genre clues.' : undefined;
+    const isPlotIntent = constraints.intent === 'plot_identification' || constraints.exactMatchTitle?.basis === 'plot';
+    let notice = constraints.fallback
+        ? (isPlotIntent
+            ? 'AI plot identification is temporarily unavailable. Showing genre and keyword matches instead.'
+            : 'These picks use available language, date and genre clues.')
+        : undefined;
     let pool: Candidate[] = [];
     const core: Candidate[] = [];
 
     if (constraints.exactMatchTitle || constraints.suggestedTitles?.length) {
         const exact = constraints.exactMatchTitle;
-        const seeds = exact ? [exact] : (constraints.suggestedTitles ?? []).filter(seed => types.includes(seed.type));
+        const suggestedSeeds = (constraints.suggestedTitles ?? []).filter(seed => types.includes(seed.type));
+        const seeds = exact ? [exact, ...suggestedSeeds.filter(seed => normalizeTitle(seed.title) !== normalizeTitle(exact.title))] : suggestedSeeds;
         const matches = await batches(seeds, async seed => {
             const response = await tmdbService.search(seed.type, seed.title, signal);
             return verifiedTitleMatches(response.results, seed, constraints)
@@ -95,23 +120,80 @@ export async function generateRecommendations(
         if (exact) {
             const result = matches[0];
             if (result.status === 'rejected') throw result.reason;
-            if (result.value.length !== 1) return {
-                items: result.value.slice(0, 12).map(format),
-                notice: result.value.length ? 'Several titles share this name. Check the year on each title.' : 'No verified title matched. Try adding a release year or another clue.',
-            };
-            core.push({ ...result.value[0], reason: 'Title verified on TMDb' });
-            if (exact.basis === 'plot') notice = 'Possible plot match. Check the title’s synopsis for the details you remember.';
-            if (!constraints.people?.length) {
-                try {
-                    const related = await tmdbService.similar(exact.type, result.value[0].id, signal);
-                    pool = related.results.map(item => ({
-                        ...item, media_type: exact.type, reason: 'Related on TMDb',
-                    }));
-                } catch { /* A verified title is still usable. */ }
+            if (result.value.length === 1) {
+                const matchKind: MatchKind = exact.basis === 'plot' ? 'strongest_plot_match' : 'verified_title';
+                core.push({
+                    ...result.value[0],
+                    reason: exact.basis === 'plot' ? 'Strongest plot match' : 'Title verified on TMDb',
+                    matchKind,
+                });
+                if (exact.basis === 'plot') {
+                    for (const extra of matches.slice(1)) {
+                        if (extra.status === 'fulfilled' && extra.value.length >= 1) {
+                            const alt = extra.value[0];
+                            if (!core.some(entry => key(entry) === key(alt))) {
+                                core.push({ ...alt, reason: 'Possible plot match', matchKind: 'possible_plot_match' });
+                            }
+                        }
+                    }
+                    notice = 'Matched from your plot description. Check the synopsis to confirm.';
+                }
+                if (!constraints.people?.length) {
+                    try {
+                        const related = await tmdbService.similar(exact.type, result.value[0].id, signal);
+                        pool = related.results.map(item => ({
+                            ...item, media_type: exact.type, reason: 'Related on TMDb', matchKind: 'related' as MatchKind,
+                        }));
+                    } catch { /* A verified title is still usable. */ }
+                }
+            } else if (result.value.length > 1) {
+                const sorted = ranked(result.value, constraints, true, 0);
+                for (const item of sorted.slice(0, 6)) {
+                    core.push({
+                        ...item,
+                        reason: exact.basis === 'plot' ? 'Possible plot match' : 'Multiple titles share this name',
+                        matchKind: 'possible_plot_match',
+                    });
+                }
+                notice = 'Several titles share this name. Check the year and synopsis on each title.';
+            } else {
+                for (const extra of matches.slice(1)) {
+                    if (extra.status === 'fulfilled' && extra.value.length >= 1) {
+                        core.push({ ...extra.value[0], reason: 'Possible plot match', matchKind: 'possible_plot_match' });
+                    }
+                }
+                if (!core.length) {
+                    return {
+                        items: [],
+                        notice: 'No verified title matched. Try adding a release year or another clue.',
+                        hasMore: false,
+                        nextCursor: null,
+                    };
+                }
             }
         } else {
+            const verifiedSeeds: Candidate[] = [];
             for (const result of matches) {
-                if (result.status === 'fulfilled' && result.value.length === 1) pool.push(result.value[0]);
+                if (result.status === 'fulfilled' && result.value.length >= 1) {
+                    verifiedSeeds.push(result.value[0]);
+                }
+            }
+            if (isPlotIntent && verifiedSeeds.length) {
+                const terms = (constraints.keywords ?? []).map(normalizeTitle).filter(Boolean);
+                const scored = ranked(verifiedSeeds, constraints, true, 0);
+                scored.forEach((item, index) => {
+                    const hasPlotOverlap = plotScore(item, terms) > 0;
+                    const matchKind: MatchKind = index === 0 && (hasPlotOverlap || scored.length === 1)
+                        ? 'strongest_plot_match'
+                        : 'possible_plot_match';
+                    core.push({
+                        ...item,
+                        reason: matchKind === 'strongest_plot_match' ? 'Strongest plot match' : 'Possible plot match',
+                        matchKind,
+                    });
+                });
+            } else {
+                pool.push(...verifiedSeeds.map(item => ({ ...item, matchKind: 'related' as MatchKind })));
             }
         }
     }
@@ -138,7 +220,7 @@ export async function generateRecommendations(
         pool = credits.filter(item => {
             const genres = genreIds(constraints, item.media_type);
             return !genres.length || genres.some(id => item.genre_ids?.includes(id));
-        }).map(item => ({ ...item, reason: 'Credits verified on TMDb' }));
+        }).map(item => ({ ...item, reason: 'Credits verified on TMDb', matchKind: 'related' as MatchKind }));
     } else if (!constraints.exactMatchTitle) {
         const languages = constraints.languages.length ? [...new Set(constraints.languages)] : [undefined];
         const inputs = types.flatMap(type => languages.map(language => ({ type, language })));
@@ -183,7 +265,11 @@ export async function generateRecommendations(
     }
 
     const ordered = ranked(pool, constraints, false, refresh ? Math.floor(Math.random() * 997) : 0)
-        .filter(item => !core.some(match => key(match) === key(item)));
+        .filter(item => !core.some(match => key(match) === key(item)))
+        .map(item => ({
+            ...item,
+            matchKind: item.matchKind ?? (constraints.exactMatchTitle || constraints.people?.length ? 'related' : 'discovery') as MatchKind,
+        }));
     const groups = new Map<string, Candidate[]>();
     for (const item of ordered) {
         const group = `${item.media_type}:${item.original_language}`;
@@ -218,8 +304,13 @@ export async function generateRecommendations(
 
 function format(item: Candidate) {
     return {
-        id: item.id, title: title(item), poster_path: item.poster_path ?? null,
-        media_type: item.media_type, original_language: item.original_language ?? null,
+        id: item.id,
+        title: title(item),
+        poster_path: item.poster_path ?? null,
+        backdrop_path: item.backdrop_path ?? null,
+        media_type: item.media_type,
+        original_language: item.original_language ?? null,
         ...(item.reason ? { reason: item.reason } : {}),
+        ...(item.matchKind ? { matchKind: item.matchKind } : {}),
     };
 }
