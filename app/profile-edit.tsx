@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
-    Image,
     KeyboardAvoidingView,
     Platform,
     Pressable,
@@ -16,17 +15,13 @@ import {
     View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ObsidianAvatar } from '../components/ObsidianAvatars';
 import { obsidian } from '../components/ObsidianUI';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useUserProfile } from '../hooks/useUserProfile';
 
-const AVATARS: Record<string, { uri: string }> = {
-    '1': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-sunglasses_23-2149436188.jpg' },
-    '2': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-pink-hair_23-2149436186.jpg' },
-    '3': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-glasses_23-2149436190.jpg' },
-    '4': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person_23-2149436192.jpg' },
-};
+const AVATAR_KEYS = ['1', '2', '3', '4'];
 
 export default function ProfileEditScreen() {
     const router = useRouter();
@@ -86,7 +81,7 @@ export default function ProfileEditScreen() {
                 <View style={styles.section}>
                     <Text style={[styles.label, { color: colors.secondary }]}>Avatar</Text>
                     <View style={styles.avatarGrid}>
-                        {Object.keys(AVATARS).map(id => (
+                        {AVATAR_KEYS.map(id => (
                             <Pressable
                                 key={id}
                                 onPress={() => { edited.current = true; setSelectedAvatar(id); }}
@@ -98,7 +93,7 @@ export default function ProfileEditScreen() {
                                     { borderColor: selectedAvatar === id ? colors.primary : colors.border, borderWidth: selectedAvatar === id ? 2 : StyleSheet.hairlineWidth },
                                 ]}
                             >
-                                <Image source={AVATARS[id]} style={styles.avatarImage} />
+                                <ObsidianAvatar id={id} size={72} />
                                 {selectedAvatar === id && (
                                     <View style={[styles.checkmark, { backgroundColor: colors.primary }]}>
                                         <Ionicons name="checkmark" size={12} color={colors.onPrimary} />

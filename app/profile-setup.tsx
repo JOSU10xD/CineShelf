@@ -3,7 +3,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
-    Image,
     KeyboardAvoidingView,
     Platform,
     ScrollView,
@@ -23,14 +22,9 @@ import { loadRecommendations } from '../services/recommendations';
 import type { UserProfile } from '../contexts/ProfileContext';
 import { tmdbService } from '../services/tmdb';
 import { Ionicons } from '@expo/vector-icons';
+import { ObsidianAvatar } from '../components/ObsidianAvatars';
 
-// Avatar assets mapping
-const AVATARS = [
-    { id: 1, source: { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-sunglasses_23-2149436188.jpg' } },
-    { id: 2, source: { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-pink-hair_23-2149436186.jpg' } },
-    { id: 3, source: { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-glasses_23-2149436190.jpg' } },
-    { id: 4, source: { uri: 'https://img.freepik.com/free-psd/3d-illustration-person_23-2149436192.jpg' } },
-];
+const AVATAR_IDS = [1, 2, 3, 4];
 
 const MOODS = ['Uplifting', 'Melancholic', 'Nostalgic', 'Action-packed', 'Romantic', 'Dark', 'Thought-provoking', 'Relaxing'];
 
@@ -263,19 +257,19 @@ export default function ProfileSetupScreen({ initialStep, initialMode }: { initi
 
                     <Text style={[styles.label, { color: theme.colors.text, marginTop: 24 }]}>Choose Avatar</Text>
                     <View style={styles.avatarGrid}>
-                        {AVATARS.map((avatar) => (
+                        {AVATAR_IDS.map((avatarId) => (
                             <TouchableOpacity
-                                key={avatar.id}
-                                onPress={() => setSelectedAvatarId(avatar.id)}
+                                key={avatarId}
+                                onPress={() => setSelectedAvatarId(avatarId)}
                                 style={[
                                     styles.avatarOption,
-                                    selectedAvatarId === avatar.id && {
+                                    selectedAvatarId === avatarId && {
                                         borderColor: theme.colors.primary,
-                                        borderWidth: 3
+                                        borderWidth: 2
                                     }
                                 ]}
                             >
-                                <Image source={avatar.source} style={styles.avatarImage} />
+                                <ObsidianAvatar id={avatarId} size={70} />
                             </TouchableOpacity>
                         ))}
                     </View>

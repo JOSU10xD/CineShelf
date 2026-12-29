@@ -64,6 +64,14 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
         return { transform: [{ translateY }, { scale }] };
     });
 
+    const headerBgStyle = useAnimatedStyle(() => ({
+        opacity: interpolate(scrollY.value, [HERO_HEIGHT - 120, HERO_HEIGHT - 44], [0, 1], Extrapolation.CLAMP),
+    }));
+
+    const headerTitleStyle = useAnimatedStyle(() => ({
+        opacity: interpolate(scrollY.value, [HERO_HEIGHT - 70, HERO_HEIGHT - 20], [0, 1], Extrapolation.CLAMP),
+    }));
+
     const existing = isMediaType(mediaType) ? watchlist.find(item => item.key === mediaKey(mediaType, movieId)) : undefined;
     const summary = movie ?? titleSummary(mediaType, movieId) ?? (existing && isMediaType(mediaType) ? {
         id: Number(movieId),
@@ -301,18 +309,33 @@ export function MovieDetailsScreen({ movieId, mediaType, onBack }: { movieId: st
                 </View>
             </Animated.ScrollView>
 
-            {/* Floating selective Liquid Glass back control */}
-            <Pressable
-                onPress={onBack}
-                accessibilityRole="button"
-                accessibilityLabel="Back"
-                style={[styles.floatingBackWrap, { top: insets.top + 8 }]}
-            >
-                <GlassSurface style={styles.floatingBack}>
-                    <Ionicons name="chevron-back" size={17} color={colors.text} />
-                    <Text style={[styles.floatingBackText, { color: colors.text }]}>{backLabel}</Text>
-                </GlassSurface>
-            </Pressable>
+            {/* Adaptive safe-area header prevents content from bleeding behind status bar or Back pill */}
+            <View style={[styles.stickyHeader, { height: insets.top + 52 }]}>
+                <Animated.View
+                    pointerEvents="none"
+                    style={[
+                        StyleSheet.absoluteFill,
+                        {
+                            backgroundColor: colors.background,
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: colors.border,
+                        },
+                        headerBgStyle,
+                    ]}
+                />
+                <View style={[styles.stickyHeaderRow, { paddingTop: insets.top + 6 }]}>
+                    <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Back">
+                        <GlassSurface style={styles.floatingBack}>
+                            <Ionicons name="chevron-back" size={17} color={colors.text} />
+                            <Text style={[styles.floatingBackText, { color: colors.text }]}>{backLabel}</Text>
+                        </GlassSurface>
+                    </Pressable>
+                    <Animated.Text numberOfLines={1} style={[styles.stickyTitle, { color: colors.text }, headerTitleStyle]}>
+                        {title}
+                    </Animated.Text>
+                    <View style={{ width: 64 }} />
+                </View>
+            </View>
 
             {gallery !== undefined && (
                 <TitleGallery
@@ -332,10 +355,27 @@ const styles = StyleSheet.create({
         height: HERO_HEIGHT,
         overflow: 'hidden',
     },
-    floatingBackWrap: {
+    stickyHeader: {
         position: 'absolute',
-        left: 16,
+        top: 0,
+        left: 0,
+        right: 0,
         zIndex: 15,
+    },
+    stickyHeaderRow: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        gap: 10,
+    },
+    stickyTitle: {
+        flex: 1,
+        textAlign: 'center',
+        fontSize: 15,
+        fontWeight: '600',
+        letterSpacing: -0.2,
     },
     floatingBack: {
         minHeight: 38,

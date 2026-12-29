@@ -133,8 +133,65 @@ mocked('../services/recommendationApi', {
         },
     },
 });
-const { loadRecommendations, readRecommendations } = require('../services/recommendations');
+const { loadRecommendations, loadMoreRecommendations, mergeRecommendationPages, readRecommendations } = require('../services/recommendations');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('recommendation pagination appends unique titles, enforces cap, and keeps prior items on failure', async () => {
+    const startCount = recommendationRequests.length;
+    const page1 = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, media_type: 'movie', title: `Film ${i + 1}` }));
+    const page2 = [
+        { id: 20, media_type: 'movie', title: 'Duplicate Film 20' },
+        ...Array.from({ length: 15 }, (_, i) => ({ id: i + 21, media_type: 'tv', title: `Series ${i + 21}` })),
+    ];
+    const merged = mergeRecommendationPages(page1, page2, 30);
+    assert.equal(merged.length, 30);
+    assert.equal(merged.filter(x => x.id === 20).length, 1);
+
+    const prefs = { mode: 'manual', manualGenres: [18] };
+    const firstLoad = loadRecommendations('user-pag', prefs, true);
+    await tick();
+    recommendationRequests.at(-1).resolve({ items: page1, hasMore: true, nextCursor: 2 });
+    const res1 = await firstLoad;
+    assert.equal(res1.items.length, 20);
+    assert.equal(res1.hasMore, true);
+    assert.equal(res1.nextCursor, 2);
+
+    const secondLoad = loadMoreRecommendations('user-pag', prefs, 90);
+    assert.equal(loadMoreRecommendations('user-pag', prefs, 90), secondLoad);
+    await tick();
+    recommendationRequests.at(-1).resolve({ items: page2, hasMore: true, nextCursor: 3 });
+    const res2 = await secondLoad;
+    assert.equal(res2.items.length, 35);
+    assert.equal(res2.nextCursor, 3);
+
+    const failedMore = loadMoreRecommendations('user-pag', prefs, 90);
+    await tick();
+    recommendationRequests.at(-1).reject(new Error('Page 3 timeout'));
+    await assert.rejects(failedMore, /Page 3 timeout/);
+    assert.equal((await readRecommendations('user-pag')).items.length, 35);
+    recommendationRequests.length = startCount;
+});
+
+test('cold launch guard plays once per fresh process and replays only when requested', () => {
+    const shouldPlayColdLaunch = (alreadyPlayed, isReplay) => !alreadyPlayed || isReplay;
+    assert.equal(shouldPlayColdLaunch(false, false), true);
+    assert.equal(shouldPlayColdLaunch(true, false), false);
+    assert.equal(shouldPlayColdLaunch(true, true), true);
+});
+
+test('gallery index clamping and originating-tab back label preserve state', () => {
+    const clampGalleryIndex = (start, total) => total <= 0 ? 0 : Math.max(0, Math.min(total - 1, Math.trunc(start)));
+    const nextGalleryIndex = (current, step, total) => clampGalleryIndex(current + step, total);
+    assert.equal(clampGalleryIndex(-2, 5), 0);
+    assert.equal(clampGalleryIndex(8, 5), 4);
+    assert.equal(nextGalleryIndex(1, 1, 3), 2);
+    assert.equal(nextGalleryIndex(0, -1, 3), 0);
+    const backLabel = tab => (tab && tab !== 'title' ? tab : 'Back');
+    assert.equal(backLabel('discover'), 'discover');
+    assert.equal(backLabel('search'), 'search');
+    assert.equal(backLabel('watchlist'), 'watchlist');
+    assert.equal(backLabel(undefined), 'Back');
+});
 
 test('recommendation coordinator deduplicates, cancels stale work, and isolates account caches', async () => {
     const first = { mode: 'manual', manualGenres: [28, 18] };

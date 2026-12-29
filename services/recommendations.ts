@@ -13,19 +13,34 @@ export interface Recommendation {
     reason?: string;
 }
 
+export const MAX_SESSION_RECOMMENDATIONS = 90;
+
+export interface RecommendationResult {
+    fingerprint: string;
+    savedAt: number;
+    items: Recommendation[];
+    notice?: string;
+    nextCursor?: number | null;
+    hasMore?: boolean;
+}
+
 type Cache = {
-    result?: { fingerprint: string; savedAt: number; items: Recommendation[]; notice?: string };
+    result?: RecommendationResult;
     pending?: { id: string; startedAt: number; retryAt?: number; attempts?: number };
 };
 
 const ttl = 12 * 60 * 60 * 1000;
 const active = new Map<string, { id: string; controller: AbortController; promise: Promise<Cache['result']> }>();
+const activeMore = new Map<string, { id: string; cursor: number; controller: AbortController; promise: Promise<Cache['result']> }>();
 
 function canonical(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(canonical);
     if (!value || typeof value !== 'object') return typeof value === 'string' ? value.trim() : value;
-    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, current]) => [key, canonical(current)]));
+    return Object.fromEntries(
+        Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, current]) => [key, canonical(current)]),
+    );
 }
 
 function requestPreferences(preferences?: Preferences) {
@@ -53,17 +68,42 @@ export function cancelRecommendations(uid: string) {
     const entry = active.get(uid);
     entry?.controller.abort();
     active.delete(uid);
+    const more = activeMore.get(uid);
+    more?.controller.abort();
+    activeMore.delete(uid);
 }
 
-function resultItems(items: unknown): Recommendation[] {
+function resultItems(items: unknown, limit = 40): Recommendation[] {
     if (!Array.isArray(items)) throw new Error('Invalid recommendation response');
     const unique = new Map<string, Recommendation>();
     for (const item of items) {
         if (!isMediaType(item?.media_type) || !Number.isSafeInteger(item.id) || typeof item.title !== 'string') continue;
         unique.set(mediaKey(item.media_type, item.id), item);
-        if (unique.size >= 40) break;
+        if (unique.size >= limit) break;
     }
     if (items.length > 0 && !unique.size) throw new Error('Invalid recommendation items');
+    return [...unique.values()];
+}
+
+export function mergeRecommendationPages(
+    existing: Recommendation[],
+    incoming: Recommendation[],
+    maxItems = MAX_SESSION_RECOMMENDATIONS,
+): Recommendation[] {
+    const unique = new Map<string, Recommendation>();
+    for (const item of existing) {
+        if (!isMediaType(item?.media_type) || !Number.isSafeInteger(item.id)) continue;
+        unique.set(mediaKey(item.media_type, item.id), item);
+        if (unique.size >= maxItems) return [...unique.values()];
+    }
+    for (const item of incoming) {
+        if (!isMediaType(item?.media_type) || !Number.isSafeInteger(item.id)) continue;
+        const k = mediaKey(item.media_type, item.id);
+        if (!unique.has(k)) {
+            unique.set(k, item);
+            if (unique.size >= maxItems) break;
+        }
+    }
     return [...unique.values()];
 }
 
@@ -72,6 +112,10 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
     const previous = active.get(uid);
     if (previous?.id === id) return previous.promise;
     previous?.controller.abort();
+    const prevMore = activeMore.get(uid);
+    prevMore?.controller.abort();
+    activeMore.delete(uid);
+
     const controller = new AbortController();
     const { signal } = controller;
 
@@ -91,7 +135,7 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
         let items: Recommendation[];
         try {
             response = preferences
-                ? await recommendationApi.recommend(uid, preferences.mode, refresh, requestPreferences(preferences), signal)
+                ? await recommendationApi.recommend(uid, preferences.mode, refresh, requestPreferences(preferences), signal, 1)
                 : await recommendationApi.getRecommendations(uid, signal);
             if (signal.aborted) return;
             items = resultItems(response?.items);
@@ -107,7 +151,16 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
             throw error;
         }
         const notice = typeof response?.notice === 'string' ? response.notice : undefined;
-        const result = { fingerprint: id, items, notice, savedAt: Date.now() };
+        const nextCursor = typeof response?.nextCursor === 'number' ? response.nextCursor : null;
+        const hasMore = Boolean(response?.hasMore && nextCursor && items.length < MAX_SESSION_RECOMMENDATIONS);
+        const result: RecommendationResult = {
+            fingerprint: id,
+            items,
+            notice,
+            savedAt: Date.now(),
+            nextCursor,
+            hasMore,
+        };
         await updateCache(uid, cache => {
             if (signal.aborted || cache.pending?.id !== id) return cache;
             return { result: !items.length && !notice && cache.result?.items.length ? cache.result : result };
@@ -120,6 +173,64 @@ export function loadRecommendations(uid: string, preferences?: Preferences, refr
         if (active.get(uid)?.controller === controller) active.delete(uid);
     };
     active.set(uid, { id, controller, promise });
+    void promise.then(cleanup, cleanup);
+    return promise;
+}
+
+export function loadMoreRecommendations(
+    uid: string,
+    preferences?: Preferences,
+    maxItems = MAX_SESSION_RECOMMENDATIONS,
+) {
+    if (!preferences) return Promise.resolve(undefined);
+    const id = recommendationFingerprint(preferences);
+    const existingMore = activeMore.get(uid);
+    if (existingMore?.id === id) return existingMore.promise;
+    existingMore?.controller.abort();
+
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    const promise = (async () => {
+        const saved = await updateCache(uid, cache => cache);
+        if (signal.aborted) return;
+        const current = saved.result;
+        if (!current || current.fingerprint !== id) return current;
+        if (!current.hasMore || !current.nextCursor || current.items.length >= maxItems) {
+            return { ...current, hasMore: false, nextCursor: null };
+        }
+        const cursor = current.nextCursor;
+        const response = await recommendationApi.recommend(
+            uid,
+            preferences.mode,
+            false,
+            requestPreferences(preferences),
+            signal,
+            cursor,
+        );
+        if (signal.aborted) return;
+        const incoming = resultItems(response?.items, maxItems);
+        const merged = mergeRecommendationPages(current.items, incoming, maxItems);
+        const nextCursor = typeof response?.nextCursor === 'number' ? response.nextCursor : null;
+        const hasMore = Boolean(response?.hasMore && nextCursor && merged.length < maxItems && incoming.length > 0);
+        const updated: RecommendationResult = {
+            ...current,
+            items: merged,
+            savedAt: Date.now(),
+            nextCursor: hasMore ? nextCursor : null,
+            hasMore,
+        };
+        await updateCache(uid, cache => {
+            if (signal.aborted || cache.result?.fingerprint !== id) return cache;
+            return { ...cache, result: updated };
+        });
+        return updated;
+    })();
+
+    const cleanup = () => {
+        if (activeMore.get(uid)?.controller === controller) activeMore.delete(uid);
+    };
+    activeMore.set(uid, { id, cursor: 0, controller, promise });
     void promise.then(cleanup, cleanup);
     return promise;
 }

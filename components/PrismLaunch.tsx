@@ -2,6 +2,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, {
+    cancelAnimation,
     Easing,
     runOnJS,
     useAnimatedStyle,
@@ -14,14 +15,18 @@ import { useTheme } from '../contexts/ThemeContext';
 
 let coldLaunchPlayed = false;
 
+export function shouldPlayColdLaunch(alreadyPlayed: boolean, isReplay: boolean) {
+    return !alreadyPlayed || isReplay;
+}
+
 /**
- * Signature Curated Spine Shelf cold-start studio intro (~720ms).
- * 1. Projector light emerges and expands into the shelf horizon.
- * 2. Three archive spines slide smoothly into position; center spine settles to -9deg.
- * 3. Optical light highlight sweeps across the spines as the wordmark resolves.
- * 4. Seamless fade into the application.
- *
- * Plays only on genuine cold launches (never on background resume) or explicit replay in Appearance.
+ * Signature Curated Spine Shelf cold-start studio intro (~1350ms).
+ * - 0–250ms: Subtle projector-light horizon reveals.
+ * - 200–650ms: Three archive spines emerge into position.
+ * - 500–850ms: Tilted spine settles to -9deg and optical highlight sweeps across the mark.
+ * - 750–1050ms: CineShelf wordmark resolves cleanly.
+ * - 1050–1180ms: Brief hold on completed identity.
+ * - 1180–1350ms: Seamless dissolve into live Discover underneath.
  */
 export function PrismLaunch() {
     const { theme, reducedMotion, introReplayCount } = useTheme();
@@ -44,7 +49,7 @@ export function PrismLaunch() {
         const isExplicitReplay = introReplayCount > lastReplay.current;
         lastReplay.current = introReplayCount;
 
-        if (coldLaunchPlayed && !isExplicitReplay) {
+        if (!shouldPlayColdLaunch(coldLaunchPlayed, isExplicitReplay)) {
             setVisible(false);
             return;
         }
@@ -69,16 +74,15 @@ export function PrismLaunch() {
                 rightSpine.value = 1;
                 centerSpine.value = 1;
                 centerTilt.value = -9;
-                sweepProgress.value = 1;
+                sweepProgress.value = 1.2;
                 wordOpacity.value = 1;
                 screenOpacity.value = 1;
-                screenOpacity.value = withDelay(90, withTiming(0, { duration: 110 }, finished => {
+                screenOpacity.value = withDelay(110, withTiming(0, { duration: 120 }, finished => {
                     if (finished) runOnJS(finish)();
                 }));
                 return;
             }
 
-            // Reset values cleanly before playing
             shelfScale.value = 0;
             leftSpine.value = 0;
             rightSpine.value = 0;
@@ -88,21 +92,23 @@ export function PrismLaunch() {
             wordOpacity.value = 0;
             screenOpacity.value = 1;
 
-            // Phase 1 (0–200ms): Projector horizon beam opens into shelf line
-            shelfScale.value = withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) });
+            // 0–250ms: Subtle projector-light horizon reveals
+            shelfScale.value = withTiming(1, { duration: 250, easing: Easing.out(Easing.cubic) });
 
-            // Phase 2 (90–380ms): Archive spines emerge sequentially; center spine settles to -9deg
-            leftSpine.value = withDelay(80, withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }));
-            rightSpine.value = withDelay(130, withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }));
-            centerSpine.value = withDelay(160, withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }));
-            centerTilt.value = withDelay(210, withSpring(-9, { damping: 18, stiffness: 260, mass: 0.85 }));
+            // 200–650ms: Three archive spines emerge smoothly into position
+            leftSpine.value = withDelay(200, withTiming(1, { duration: 360, easing: Easing.out(Easing.cubic) }));
+            rightSpine.value = withDelay(260, withTiming(1, { duration: 360, easing: Easing.out(Easing.cubic) }));
+            centerSpine.value = withDelay(310, withTiming(1, { duration: 340, easing: Easing.out(Easing.cubic) }));
 
-            // Phase 3 (260–540ms): Restrained optical light sweep + wordmark reveal
-            sweepProgress.value = withDelay(260, withTiming(1.2, { duration: 320, easing: Easing.inOut(Easing.cubic) }));
-            wordOpacity.value = withDelay(260, withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }));
+            // 500–850ms: Center spine settles to -9deg & optical highlight sweeps across
+            centerTilt.value = withDelay(500, withSpring(-9, { damping: 18, stiffness: 240, mass: 0.9 }));
+            sweepProgress.value = withDelay(520, withTiming(1.25, { duration: 340, easing: Easing.inOut(Easing.cubic) }));
 
-            // Phase 4 (560–740ms): Seamless studio dissolve into live UI
-            screenOpacity.value = withDelay(560, withTiming(0, { duration: 180, easing: Easing.out(Easing.quad) }, finished => {
+            // 750–1050ms: CineShelf wordmark resolves naturally
+            wordOpacity.value = withDelay(750, withTiming(1, { duration: 300, easing: Easing.out(Easing.cubic) }));
+
+            // 1050–1180ms hold -> 1180–1360ms seamless dissolve into app
+            screenOpacity.value = withDelay(1180, withTiming(0, { duration: 180, easing: Easing.out(Easing.quad) }, finished => {
                 if (finished) runOnJS(finish)();
             }));
         });
@@ -114,6 +120,14 @@ export function PrismLaunch() {
         return () => {
             active = false;
             mounted.current = false;
+            cancelAnimation(shelfScale);
+            cancelAnimation(leftSpine);
+            cancelAnimation(rightSpine);
+            cancelAnimation(centerSpine);
+            cancelAnimation(centerTilt);
+            cancelAnimation(sweepProgress);
+            cancelAnimation(wordOpacity);
+            cancelAnimation(screenOpacity);
             sub?.remove?.();
         };
     }, [introReplayCount, reducedMotion, shelfScale, leftSpine, rightSpine, centerSpine, centerTilt, sweepProgress, wordOpacity, screenOpacity]);
@@ -123,36 +137,36 @@ export function PrismLaunch() {
     }));
 
     const shelfStyle = useAnimatedStyle(() => ({
-        opacity: Math.min(1, shelfScale.value * 1.4),
+        opacity: Math.min(1, shelfScale.value * 1.5),
         transform: [{ scaleX: shelfScale.value }],
     }));
 
     const leftStyle = useAnimatedStyle(() => ({
         opacity: leftSpine.value,
-        transform: [{ translateY: (1 - leftSpine.value) * 16 }],
+        transform: [{ translateY: (1 - leftSpine.value) * 18 }],
     }));
 
     const centerStyle = useAnimatedStyle(() => ({
         opacity: centerSpine.value,
         transform: [
-            { translateY: (1 - centerSpine.value) * 18 },
+            { translateY: (1 - centerSpine.value) * 20 },
             { rotate: `${centerTilt.value}deg` },
         ],
     }));
 
     const rightStyle = useAnimatedStyle(() => ({
         opacity: rightSpine.value,
-        transform: [{ translateY: (1 - rightSpine.value) * 16 }],
+        transform: [{ translateY: (1 - rightSpine.value) * 18 }],
     }));
 
     const sweepStyle = useAnimatedStyle(() => ({
-        opacity: sweepProgress.value > -0.8 && sweepProgress.value < 1.1 ? 0.55 : 0,
+        opacity: sweepProgress.value > -0.8 && sweepProgress.value < 1.15 ? 0.58 : 0,
         transform: [{ translateX: sweepProgress.value * 64 }, { rotate: '20deg' }],
     }));
 
     const wordStyle = useAnimatedStyle(() => ({
         opacity: wordOpacity.value,
-        transform: [{ translateY: (1 - wordOpacity.value) * 6 }],
+        transform: [{ translateY: (1 - wordOpacity.value) * 7 }],
     }));
 
     if (!visible) return null;

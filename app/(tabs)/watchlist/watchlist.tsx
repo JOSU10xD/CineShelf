@@ -60,6 +60,13 @@ export default function WatchlistScreen() {
     const [error, setError] = useState('');
     const busy = useRef(false);
     const removing = useRef(new Set<string>());
+    const lastHaptic = useRef(0);
+    const throttledSelectionHaptic = useCallback(() => {
+        const now = Date.now();
+        if (now - lastHaptic.current < 90) return;
+        lastHaptic.current = now;
+        feedback('selection');
+    }, []);
 
     const finish = useCallback(async (data: WatchlistItem[], previous?: WatchlistItem[]) => {
         if (busy.current) return;
@@ -122,7 +129,8 @@ export default function WatchlistScreen() {
                     styles.record,
                     {
                         backgroundColor: active ? colors.elevated : colors.card,
-                        borderColor: active ? colors.rim : colors.border,
+                        borderColor: active ? colors.primary : colors.border,
+                        borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
                     },
                     active && styles.recordActive,
                 ]}
@@ -155,8 +163,7 @@ export default function WatchlistScreen() {
                         <Pressable
                             style={styles.action}
                             onLongPress={drag}
-                            onPressIn={Platform.OS !== 'web' && drag ? undefined : undefined}
-                            delayLongPress={140}
+                            delayLongPress={130}
                             disabled={saving}
                             accessibilityRole="button"
                             onPress={() => setOpenMoves(current => current === item.key ? undefined : item.key)}
@@ -166,7 +173,14 @@ export default function WatchlistScreen() {
                             accessibilityActions={[{ name: 'increment', label: 'Move down' }, { name: 'decrement', label: 'Move up' }]}
                             onAccessibilityAction={event => move(item.key, event.nativeEvent.actionName === 'increment' ? 1 : -1)}
                         >
-                            <Ionicons name="reorder-two-outline" color={active ? colors.primary : colors.secondary} size={22} />
+                            <View style={styles.gripGrid}>
+                                {[0, 1, 2, 3, 4, 5].map(dot => (
+                                    <View
+                                        key={dot}
+                                        style={[styles.gripDot, { backgroundColor: active ? colors.primary : colors.secondary }]}
+                                    />
+                                ))}
+                            </View>
                         </Pressable>
                     )}
                     <Pressable
@@ -203,7 +217,7 @@ export default function WatchlistScreen() {
 
     const renderDrag = useCallback(
         ({ item, drag, isActive, getIndex }: RenderItemParams<WatchlistItem>) => (
-            <ScaleDecorator activeScale={reducedMotion ? 1 : 1.022}>
+            <ScaleDecorator activeScale={reducedMotion ? 1 : 1.025}>
                 {row(item, getIndex() ?? 0, drag, isActive)}
             </ScaleDecorator>
         ),
@@ -314,14 +328,14 @@ export default function WatchlistScreen() {
                         feedback('selection');
                         setDragItems(watchlist);
                     }}
-                    onPlaceholderIndexChange={() => feedback('selection')}
+                    onPlaceholderIndexChange={throttledSelectionHaptic}
                     onDragEnd={({ data, from, to }) => {
                         if (from === to) setDragItems(undefined);
                         else void finish(data, dragItems ?? watchlist);
                     }}
-                    activationDistance={10}
+                    activationDistance={8}
                     autoscrollThreshold={64}
-                    autoscrollSpeed={110}
+                    autoscrollSpeed={115}
                     animationConfig={
                         reducedMotion
                             ? { stiffness: 1000, damping: 65, overshootClamping: true }
@@ -469,6 +483,19 @@ const styles = StyleSheet.create({
         minHeight: 44,
         justifyContent: 'center',
         alignItems: 'center',
+    },
+    gripGrid: {
+        width: 14,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 4,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    gripDot: {
+        width: 3,
+        height: 3,
+        borderRadius: 1.5,
     },
     arrowGroup: {
         flexDirection: 'row',

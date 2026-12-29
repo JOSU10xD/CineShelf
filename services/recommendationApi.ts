@@ -22,9 +22,17 @@ export const recommendationApi = {
         const response = await http.post('/interpret-taste', { text }, { headers, signal });
         return response.data;
     },
-    async recommend(uid: string, mode: 'ai' | 'manual', forceRefresh: boolean, preferences: unknown, signal: AbortSignal) {
+    async recommend(
+        uid: string,
+        mode: 'ai' | 'manual',
+        forceRefresh: boolean,
+        preferences: unknown,
+        signal: AbortSignal,
+        cursor?: number,
+    ) {
         const headers = await getHeaders(uid);
-        const response = await http.post('/recommend', { mode, forceRefresh, preferences }, { headers, signal });
+        const body = cursor !== undefined ? { mode, forceRefresh, preferences, cursor } : { mode, forceRefresh, preferences };
+        const response = await http.post('/recommend', body, { headers, signal });
         return response.data;
     },
     async getRecommendations(uid: string, signal: AbortSignal) {

@@ -1,10 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import React, { useEffect } from 'react';
 import {
     Alert,
     BackHandler,
-    Image,
     Pressable,
     StyleSheet,
     Text,
@@ -17,6 +16,7 @@ import Animated, {
     runOnJS,
     useAnimatedStyle,
     useSharedValue,
+    withSpring,
     withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,27 +26,23 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useUserProfile } from '../hooks/useUserProfile';
 import { GlassSurface } from './GlassSurface';
+import { ObsidianAvatar } from './ObsidianAvatars';
 import { ObsidianBrandLockup, obsidian } from './ObsidianUI';
-
-const AVATARS: Record<string, { uri: string }> = {
-    '1': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-sunglasses_23-2149436188.jpg' },
-    '2': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-pink-hair_23-2149436186.jpg' },
-    '3': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person-with-glasses_23-2149436190.jpg' },
-    '4': { uri: 'https://img.freepik.com/free-psd/3d-illustration-person_23-2149436192.jpg' },
-};
 
 export const Drawer = () => {
     const { isOpen, closeDrawer } = useDrawer();
     const { theme, reducedMotion } = useTheme();
     const { colors } = theme;
     const insets = useSafeAreaInsets();
-    const width = Math.min(useWindowDimensions().width * 0.84, 320);
+    const width = Math.min(useWindowDimensions().width * 0.82, 316);
     const router = useRouter();
+    const pathname = usePathname();
     const { user, signOut } = useAuth();
     const { profile } = useUserProfile(user?.uid);
     const { watchlist } = useApp();
 
-    const translateX = useSharedValue(-width);
+    // Right-aligned drawer slides in from +width -> 0
+    const translateX = useSharedValue(width);
     const backdropOpacity = useSharedValue(0);
     const zIndex = useSharedValue(-1);
     const opened = useSharedValue(false);
@@ -55,19 +51,22 @@ export const Drawer = () => {
         opened.value = isOpen;
         if (isOpen) {
             zIndex.value = 1000;
-            translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 220 });
+            translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
             backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 200 });
         } else {
-            translateX.value = withTiming(-width, { duration: reducedMotion ? 0 : 200 }, finished => {
+            translateX.value = withTiming(width, { duration: reducedMotion ? 0 : 210 }, finished => {
                 if (finished) zIndex.value = -1;
             });
-            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
+            backdropOpacity.value = withTiming(0, { duration: reducedMotion ? 0 : 190 });
         }
     }, [isOpen, width, reducedMotion, zIndex, translateX, backdropOpacity, opened]);
 
     useEffect(() => {
         if (!isOpen) return;
-        const back = BackHandler.addEventListener('hardwareBackPress', () => { closeDrawer(); return true; });
+        const back = BackHandler.addEventListener('hardwareBackPress', () => {
+            closeDrawer();
+            return true;
+        });
         return () => back.remove();
     }, [isOpen, closeDrawer]);
 
@@ -96,29 +95,66 @@ export const Drawer = () => {
         }
     };
 
+    // Interactive swipe-right to dismiss
     const swipeClose = Gesture.Pan()
         .enabled(isOpen)
-        .activeOffsetX(-14)
+        .activeOffsetX(14)
         .failOffsetY([-16, 16])
         .onUpdate(event => {
-            translateX.value = Math.max(-width, Math.min(0, event.translationX));
-            backdropOpacity.value = Math.max(0, 0.62 * (1 + translateX.value / width));
+            translateX.value = Math.max(0, Math.min(width, event.translationX));
+            backdropOpacity.value = Math.max(0, 0.62 * (1 - translateX.value / width));
         })
         .onEnd(event => {
-            if (event.translationX < -width * 0.28 || event.velocityX < -550) {
+            if (event.translationX > width * 0.28 || event.velocityX > 550) {
                 runOnJS(closeDrawer)();
             } else {
-                translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
+                translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
                 backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
             }
         })
         .onFinalize((_event, success) => {
             if (success || !opened.value) return;
-            translateX.value = withTiming(0, { duration: reducedMotion ? 0 : 180 });
+            translateX.value = reducedMotion ? 0 : withSpring(0, obsidian.springSnappy);
             backdropOpacity.value = withTiming(0.62, { duration: reducedMotion ? 0 : 180 });
         });
 
-    const avatarSource = profile?.avatarId ? AVATARS[String(profile.avatarId)] : null;
+    const primaryLinks = [
+        { label: 'Discover', icon: 'compass-outline' as const, route: '/(tabs)/discover', match: '/discover' },
+        { label: 'Search', icon: 'search-outline' as const, route: '/(tabs)/search', match: '/search' },
+        { label: 'Watchlist', icon: 'bookmark-outline' as const, route: '/(tabs)/watchlist/watchlist', match: '/watchlist' },
+    ];
+
+    const toolLinks = [
+        { label: 'Appearance', icon: 'options-outline' as const, route: '/you/appearance', match: '/appearance' },
+        { label: 'Pick Genres', icon: 'grid-outline' as const, route: '/genre-picker', match: '/genre-picker' },
+        { label: 'AI Assistant', icon: 'sparkles-outline' as const, route: '/ai-recommend', match: '/ai-recommend' },
+        { label: 'Settings', icon: 'settings-outline' as const, route: '/settings', match: '/settings', a11y: 'Open settings' },
+        { label: 'About', icon: 'information-circle-outline' as const, route: '/about', match: '/about' },
+    ];
+
+    const renderLink = (item: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; route: string; match: string; a11y?: string }) => {
+        const active = pathname?.includes(item.match);
+        return (
+            <Pressable
+                key={item.route}
+                style={({ pressed }) => [
+                    styles.menuItem,
+                    active && { backgroundColor: colors.selection },
+                    pressed && { opacity: 0.78 },
+                ]}
+                onPress={() => handleNavigation(item.route)}
+                accessibilityRole="button"
+                accessibilityLabel={item.a11y || item.label}
+                accessibilityState={{ selected: !!active }}
+            >
+                <View style={[styles.activeBar, { backgroundColor: active ? colors.primary : 'transparent' }]} />
+                <Ionicons name={item.icon} size={19} color={active ? colors.primary : colors.secondary} />
+                <Text style={[styles.menuText, { color: active ? colors.primary : colors.text, fontWeight: active ? '600' : '500' }]}>
+                    {item.label}
+                </Text>
+            </Pressable>
+        );
+    };
 
     return (
         <>
@@ -135,71 +171,48 @@ export const Drawer = () => {
                     pointerEvents={isOpen ? 'auto' : 'none'}
                     accessibilityViewIsModal={isOpen}
                     importantForAccessibility={isOpen ? 'auto' : 'no-hide-descendants'}
-                    style={[styles.drawer, drawerStyle, { width, borderRightColor: colors.border }]}
+                    style={[styles.drawer, drawerStyle, { width, borderLeftColor: colors.border }]}
                 >
                     <GlassSurface style={styles.surface}>
-                        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + 14 }]}>
-                            <View style={styles.userInfo}>
-                                {user ? (
-                                    <>
-                                        <View style={[styles.avatarContainer, { borderColor: colors.border }]}>
-                                            {avatarSource ? (
-                                                <Image source={avatarSource} style={styles.avatar} />
-                                            ) : (
-                                                <View style={[styles.avatarPlaceholder, { backgroundColor: colors.elevated }]}>
-                                                    <Text style={[styles.avatarInitials, { color: colors.text }]}>
-                                                        {profile?.username?.substring(0, 1).toUpperCase() || 'C'}
-                                                    </Text>
-                                                </View>
-                                            )}
-                                        </View>
-                                        <View style={styles.userTextContainer}>
-                                            <Text style={[styles.username, { color: colors.text }]} numberOfLines={1}>
-                                                {profile?.username || 'Collector'}
-                                            </Text>
-                                            <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
-                                                <Text style={[styles.editProfileText, { color: colors.secondary }]}>Edit Profile</Text>
-                                            </TouchableOpacity>
-                                        </View>
-                                    </>
-                                ) : (
-                                    <ObsidianBrandLockup />
-                                )}
-                            </View>
-                            <Pressable onPress={closeDrawer} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Close navigation">
+                        <View style={[styles.brandBar, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
+                            <ObsidianBrandLockup />
+                            <Pressable
+                                onPress={closeDrawer}
+                                style={styles.closeButton}
+                                accessibilityRole="button"
+                                accessibilityLabel="Close navigation"
+                            >
                                 <Ionicons name="close" size={20} color={colors.secondary} />
                             </Pressable>
                         </View>
 
-                        <View style={styles.content}>
-                            {user && (
-                                <View style={[styles.statItem, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                    <Text style={[styles.statNumber, { color: colors.primary }]}>{watchlist.length}</Text>
-                                    <Text style={[styles.statLabel, { color: colors.secondary }]}>Titles in Watchlist</Text>
+                        {user && (
+                            <View style={[styles.profileBar, { borderBottomColor: colors.border }]}>
+                                <ObsidianAvatar id={profile?.avatarId} size={42} />
+                                <View style={styles.userTextContainer}>
+                                    <Text style={[styles.username, { color: colors.text }]} numberOfLines={1}>
+                                        {profile?.username || 'Collector'}
+                                    </Text>
+                                    <View style={styles.profileMetaRow}>
+                                        <Text style={[styles.countText, { color: colors.secondary }]}>
+                                            {watchlist.length} {watchlist.length === 1 ? 'title' : 'titles'}
+                                        </Text>
+                                        <Text style={{ color: colors.secondary, fontSize: 12 }}>·</Text>
+                                        <TouchableOpacity onPress={() => handleNavigation('/profile-edit')}>
+                                            <Text style={[styles.editProfileText, { color: colors.primary }]}>Edit Profile</Text>
+                                        </TouchableOpacity>
+                                    </View>
                                 </View>
-                            )}
+                            </View>
+                        )}
 
-                            <View style={styles.menuContainer}>
-                                {[
-                                    { label: 'Pick Genres', icon: 'grid-outline' as const, route: '/genre-picker' },
-                                    { label: 'AI Assistant', icon: 'sparkles-outline' as const, route: '/ai-recommend' },
-                                    { label: 'Settings', icon: 'settings-outline' as const, route: '/settings', a11y: 'Open settings' },
-                                    { label: 'About', icon: 'information-circle-outline' as const, route: '/about' },
-                                ].map(item => (
-                                    <Pressable
-                                        key={item.route}
-                                        style={({ pressed }) => [
-                                            styles.menuItem,
-                                            { backgroundColor: pressed ? colors.selection : 'transparent' },
-                                        ]}
-                                        onPress={() => handleNavigation(item.route)}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={item.a11y || item.label}
-                                    >
-                                        <Ionicons name={item.icon} size={20} color={colors.secondary} />
-                                        <Text style={[styles.menuText, { color: colors.text }]}>{item.label}</Text>
-                                    </Pressable>
-                                ))}
+                        <View style={styles.content}>
+                            <View style={styles.menuGroup}>
+                                {primaryLinks.map(renderLink)}
+                            </View>
+                            <View style={[styles.divider, { backgroundColor: colors.border }]} />
+                            <View style={styles.menuGroup}>
+                                {toolLinks.map(renderLink)}
                             </View>
                         </View>
 
@@ -212,12 +225,14 @@ export const Drawer = () => {
                                     ]}
                                     onPress={handleSignOut}
                                 >
-                                    <Ionicons name="log-out-outline" size={20} color={colors.error} />
+                                    <View style={styles.activeBar} />
+                                    <Ionicons name="log-out-outline" size={19} color={colors.error} />
                                     <Text style={[styles.menuText, { color: colors.error }]}>Sign Out</Text>
                                 </Pressable>
                             ) : (
                                 <Pressable style={[styles.menuItem, { width: '100%' }]} onPress={() => handleNavigation('/auth')}>
-                                    <Ionicons name="log-in-outline" size={20} color={colors.primary} />
+                                    <View style={styles.activeBar} />
+                                    <Ionicons name="log-in-outline" size={19} color={colors.primary} />
                                     <Text style={[styles.menuText, { color: colors.primary }]}>Sign In</Text>
                                 </Pressable>
                             )}
@@ -238,11 +253,11 @@ const styles = StyleSheet.create({
     drawer: {
         position: 'absolute',
         top: 0,
-        left: 0,
+        right: 0,
         bottom: 0,
-        borderRightWidth: StyleSheet.hairlineWidth,
+        borderLeftWidth: StyleSheet.hairlineWidth,
         shadowColor: '#000',
-        shadowOffset: { width: 8, height: 0 },
+        shadowOffset: { width: -8, height: 0 },
         shadowOpacity: 0.45,
         shadowRadius: 20,
         elevation: 10,
@@ -252,41 +267,45 @@ const styles = StyleSheet.create({
         borderRadius: 0,
         borderWidth: 0,
     },
-    header: {
+    brandBar: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
         paddingHorizontal: 18,
-        paddingBottom: 16,
+        paddingBottom: 12,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    userInfo: {
-        flex: 1,
+    profileBar: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
+        paddingHorizontal: 18,
+        paddingVertical: 14,
+        borderBottomWidth: StyleSheet.hairlineWidth,
     },
     userTextContainer: {
         flex: 1,
         justifyContent: 'center',
     },
-    avatarContainer: {
-        width: 44,
-        height: 44,
-        borderRadius: obsidian.radiusMd,
-        borderWidth: StyleSheet.hairlineWidth,
-        overflow: 'hidden',
+    username: {
+        fontSize: 16,
+        fontWeight: '700',
+        letterSpacing: -0.3,
     },
-    avatar: { width: '100%', height: '100%' },
-    avatarPlaceholder: {
-        width: '100%',
-        height: '100%',
-        justifyContent: 'center',
+    profileMetaRow: {
+        flexDirection: 'row',
         alignItems: 'center',
+        gap: 6,
+        marginTop: 2,
     },
-    avatarInitials: { fontWeight: '700', fontSize: 18 },
-    username: { fontSize: 17, fontWeight: '700', letterSpacing: -0.3 },
-    editProfileText: { fontSize: 12, fontWeight: '500', marginTop: 2 },
+    countText: {
+        fontSize: 12,
+        fontVariant: ['tabular-nums'],
+    },
+    editProfileText: {
+        fontSize: 12,
+        fontWeight: '600',
+    },
     closeButton: {
         minWidth: 44,
         minHeight: 44,
@@ -295,37 +314,40 @@ const styles = StyleSheet.create({
     },
     content: {
         flex: 1,
-        paddingVertical: 18,
+        paddingVertical: 10,
     },
-    statItem: {
+    menuGroup: {
+        gap: 2,
+    },
+    divider: {
+        height: StyleSheet.hairlineWidth,
         marginHorizontal: 18,
-        marginBottom: 18,
-        padding: 14,
-        borderRadius: obsidian.radiusMd,
-        borderWidth: StyleSheet.hairlineWidth,
-        flexDirection: 'row',
-        alignItems: 'baseline',
-        gap: 10,
+        marginVertical: 10,
     },
-    statNumber: {
-        fontSize: 22,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-    },
-    statLabel: { fontSize: 13 },
-    menuContainer: { gap: 2 },
     menuItem: {
         flexDirection: 'row',
         alignItems: 'center',
-        minHeight: 50,
-        paddingHorizontal: 20,
-        gap: 14,
+        minHeight: 46,
+        paddingRight: 18,
+        gap: 12,
     },
-    menuText: { fontSize: 15, fontWeight: '500' },
+    activeBar: {
+        width: 3,
+        height: 20,
+        borderTopRightRadius: 2,
+        borderBottomRightRadius: 2,
+        marginRight: 4,
+    },
+    menuText: {
+        fontSize: 14.5,
+    },
     footer: {
-        paddingTop: 10,
+        paddingTop: 8,
         borderTopWidth: StyleSheet.hairlineWidth,
         alignItems: 'center',
     },
-    versionText: { fontSize: 11.5, marginTop: 6 },
+    versionText: {
+        fontSize: 11.5,
+        marginTop: 4,
+    },
 });

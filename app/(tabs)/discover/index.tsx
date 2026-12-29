@@ -38,7 +38,14 @@ import { Theme, useTheme } from '../../../contexts/ThemeContext';
 import { useAuth } from '../../../hooks/useAuth';
 import { onAppActive } from '../../../services/lifecycle';
 import { mediaKey } from '../../../services/mediaIdentity';
-import { loadRecommendations, readRecommendations, Recommendation, recommendationFingerprint } from '../../../services/recommendations';
+import {
+    loadMoreRecommendations,
+    loadRecommendations,
+    MAX_SESSION_RECOMMENDATIONS,
+    readRecommendations,
+    Recommendation,
+    recommendationFingerprint,
+} from '../../../services/recommendations';
 import { rememberTitle } from '../../../services/tmdb';
 
 const empty: Recommendation[] = [];
@@ -106,8 +113,16 @@ export default function DiscoverScreen() {
     const latest = useRef(profile?.preferences);
     useEffect(() => { latest.current = profile?.preferences; }, [profile?.preferences]);
     const fingerprint = recommendationFingerprint(profile?.preferences);
-    const [view, setView] = useState<{ uid?: string; items: Recommendation[]; notice?: string }>({ items: empty });
+    const [view, setView] = useState<{
+        uid?: string;
+        items: Recommendation[];
+        notice?: string;
+        hasMore?: boolean;
+        nextCursor?: number | null;
+    }>({ items: empty });
     const [loading, setLoading] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [moreError, setMoreError] = useState('');
     const generation = useRef(0);
     const trigger = useRef<(refresh: boolean) => void>(() => {});
     const visible = view.uid === uid ? view : { items: empty };
@@ -141,6 +156,7 @@ export default function DiscoverScreen() {
             const token = ++generation.current;
             const current = () => generation.current === token;
             setLoading(true);
+            setMoreError('');
             try {
                 const cached = await readRecommendations(uid);
                 if (!current()) return;
@@ -156,6 +172,8 @@ export default function DiscoverScreen() {
                     setView(previous => ({
                         uid,
                         items: previous.uid === uid ? previous.items : empty,
+                        hasMore: previous.uid === uid ? previous.hasMore : false,
+                        nextCursor: previous.uid === uid ? previous.nextCursor : null,
                         notice: 'Recommendations are temporarily unavailable. Try again in a moment.',
                     }));
                 }
@@ -184,6 +202,20 @@ export default function DiscoverScreen() {
 
     const updateTaste = () => router.push({ pathname: '/profile-setup', params: { initialStep: 'taste' } });
     const refresh = () => trigger.current(true);
+    const loadMore = useCallback(async () => {
+        if (!uid || loading || loadingMore || !visible.hasMore || visible.items.length >= MAX_SESSION_RECOMMENDATIONS) return;
+        const token = generation.current;
+        setLoadingMore(true);
+        setMoreError('');
+        try {
+            const next = await loadMoreRecommendations(uid, latest.current, MAX_SESSION_RECOMMENDATIONS);
+            if (generation.current === token && next) setView({ uid, ...next });
+        } catch {
+            if (generation.current === token) setMoreError('Could not load additional recommendations.');
+        } finally {
+            if (generation.current === token) setLoadingMore(false);
+        }
+    }, [uid, loading, loadingMore, visible.hasMore, visible.items.length]);
     const filtered = ordered.filter(item => filter === 'All' || item.media_type === (filter === 'Films' ? 'movie' : 'tv'));
 
     const lead = filtered[0];
@@ -206,6 +238,8 @@ export default function DiscoverScreen() {
             keyExtractor={itemKey}
             onScroll={onScroll}
             scrollEventThrottle={16}
+            onEndReached={() => void loadMore()}
+            onEndReachedThreshold={0.45}
             initialNumToRender={columns * 3}
             windowSize={5}
             showsVerticalScrollIndicator={false}
@@ -242,12 +276,14 @@ export default function DiscoverScreen() {
                                 </View>
                             )}
                             <View style={[styles.heroTopBar, { paddingTop: insets.top + 8 }]}>
-                                <ObsidianBrandLockup lightOverride />
+                                <View style={styles.brandScrimPill}>
+                                    <ObsidianBrandLockup lightOverride />
+                                </View>
                                 <Pressable
                                     onPress={e => { e.stopPropagation?.(); openDrawer(); }}
                                     accessibilityRole="button"
                                     accessibilityLabel="Open navigation"
-                                    style={[styles.menuBtn, { borderColor: 'rgba(255,255,255,0.2)', backgroundColor: 'rgba(14,15,20,0.64)' }]}
+                                    style={[styles.menuBtn, { borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(14,15,20,0.68)' }]}
                                 >
                                     <Ionicons name="menu-outline" size={20} color="#F5F6F8" />
                                 </Pressable>
@@ -381,13 +417,46 @@ export default function DiscoverScreen() {
             }
             ListFooterComponent={
                 lead ? (
-                    <ObsidianPressable
-                        onPress={updateTaste}
-                        style={[styles.tuneFooter, { borderColor: colors.border, backgroundColor: colors.card }]}
-                    >
-                        <Ionicons name="options-outline" size={16} color={colors.primary} />
-                        <Text style={[styles.tuneText, { color: colors.text }]}>Tune recommendations</Text>
-                    </ObsidianPressable>
+                    <View style={styles.footerWrap}>
+                        {loadingMore && (
+                            <View style={styles.footerStatus}>
+                                <ActivityIndicator size="small" color={colors.primary} />
+                                <Text style={[styles.footerNote, { color: colors.secondary }]}>Loading more picks…</Text>
+                            </View>
+                        )}
+                        {!!moreError && (
+                            <View style={[styles.footerStatus, { gap: 10 }]}>
+                                <Text style={[styles.footerNote, { color: colors.secondary }]}>{moreError}</Text>
+                                <ObsidianPressable
+                                    onPress={() => void loadMore()}
+                                    style={[styles.retryPill, { borderColor: colors.border, backgroundColor: colors.card }]}
+                                >
+                                    <Text style={{ color: colors.primary, fontSize: 12.5, fontWeight: '600' }}>Retry</Text>
+                                </ObsidianPressable>
+                            </View>
+                        )}
+                        {!loadingMore && !moreError && !visible.hasMore && visible.items.length > 0 && (
+                            <View style={styles.endOfFeed}>
+                                <Text style={[styles.footerNote, { color: colors.secondary }]}>
+                                    Showing {filtered.length} personalized {filtered.length === 1 ? 'title' : 'titles'}
+                                </Text>
+                                <ObsidianPressable
+                                    onPress={refresh}
+                                    style={[styles.tuneFooter, { borderColor: colors.border, backgroundColor: colors.card }]}
+                                >
+                                    <Ionicons name="refresh-outline" size={16} color={colors.primary} />
+                                    <Text style={[styles.tuneText, { color: colors.text }]}>Refresh recommendations</Text>
+                                </ObsidianPressable>
+                            </View>
+                        )}
+                        <ObsidianPressable
+                            onPress={updateTaste}
+                            style={[styles.tuneFooter, { borderColor: colors.border, backgroundColor: colors.card }]}
+                        >
+                            <Ionicons name="options-outline" size={16} color={colors.primary} />
+                            <Text style={[styles.tuneText, { color: colors.text }]}>Tune recommendations</Text>
+                        </ObsidianPressable>
+                    </View>
                 ) : undefined
             }
             ListEmptyComponent={
@@ -430,6 +499,14 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
         zIndex: 4,
+    },
+    brandScrimPill: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 10,
+        backgroundColor: 'rgba(8, 9, 12, 0.56)',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     compactTopBar: {
         paddingHorizontal: obsidian.gutter,
@@ -595,6 +672,30 @@ const styles = StyleSheet.create({
         marginTop: 8,
         fontSize: 13,
         lineHeight: 18,
+    },
+    footerWrap: {
+        gap: 10,
+        marginTop: 4,
+    },
+    footerStatus: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        paddingVertical: 8,
+    },
+    footerNote: {
+        fontSize: 12.5,
+        textAlign: 'center',
+    },
+    endOfFeed: {
+        gap: 8,
+    },
+    retryPill: {
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 6,
+        borderWidth: StyleSheet.hairlineWidth,
     },
     tuneFooter: {
         marginHorizontal: obsidian.gutter,
